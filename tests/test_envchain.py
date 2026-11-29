@@ -276,6 +276,160 @@ class EnvchainTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assert_child("literal", 'import os,sys; assert os.environ["VALUE"] == sys.argv[1]', value)
 
+    def test_set_accepts_the_keychain_envchain_options(self):
+        """-s, --echo, -e and the passphrase flags all reach the normal set flow."""
+        for index, options in enumerate((("-s",), ("--set", "--echo"), ("-s", "-e", "-n"),
+                                         ("--set", "-n", "--echo"))):
+            with self.subTest(options=options):
+                profile = "compat%d" % index
+                result = self.run_cli(*options, profile, "VALUE", data="compat-value\n")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assert_child(profile, 'import os; assert os.environ["VALUE"] == "compat-value"')
+
+    def test_passphrase_options_are_ignored_with_a_notice(self):
+        """Keychain access-control flags save the value and say they did nothing."""
+        for index, option in enumerate(("--require-passphrase", "-p",
+                                        "--no-require-passphrase", "-P")):
+            with self.subTest(option=option):
+                profile = "passphrase%d" % index
+                result = self.run_cli("--set", option, profile, "VALUE", data="kept-value\n")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(option + " has no effect", result.stderr)
+                self.assertNotIn("kept-value", result.stdout + result.stderr)
+                self.assert_child(profile, 'import os; assert os.environ["VALUE"] == "kept-value"')
+
+    def test_set_rejects_unknown_options(self):
+        """An unrecognised option after --set is a usage error and saves nothing."""
+        result = self.run_cli("--set", "--bogus", "unknown-option", "VALUE", data="one\n")
+        self.assertEqual(result.returncode, 64)
+        self.assertFalse((self.profiles / "unknown-option.env").exists())
+
+    def test_list_prints_sorted_profile_names_only(self):
+        """Lock files, staging files, other files and invalid names are not profiles."""
+        directory = self.root / "listing"
+        shutil.rmtree(directory, ignore_errors=True)
+        directory.mkdir()
+        for name in ("zeta.env", "alpha.env", ".alpha.env.lock", ".envchain-abc123.env",
+                     "notes.txt", "bad name.env", "noextension"):
+            (directory / name).write_text("placeholder\n", encoding="utf-8")
+        (directory / "folder.env").mkdir()
+        env = dict(self.env, ENVCHAIN_DIR=str(directory))
+        for option in ("--list", "-l"):
+            with self.subTest(option=option):
+                result = self.run_cli(option, env=env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), ["alpha", "zeta"])
+
+    @unittest.skipIf(os.name == "nt", "POSIX symbolic links")
+    def test_list_skips_symlinked_profiles(self):
+        """A symlink is refused by the other flows, so it is not listed either."""
+        directory = self.root / "listing-links"
+        shutil.rmtree(directory, ignore_errors=True)
+        directory.mkdir()
+        (directory / "real.env").write_text("placeholder\n", encoding="utf-8")
+        (directory / "link.env").symlink_to(directory / "real.env")
+        result = self.run_cli("--list", env=dict(self.env, ENVCHAIN_DIR=str(directory)))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ["real"])
+
+    def test_list_without_a_profile_directory_prints_nothing(self):
+        """A directory that was never created simply holds no profile."""
+        env = dict(self.env, ENVCHAIN_DIR=str(self.root / "never-created"))
+        result = self.run_cli("--list", env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertFalse((self.root / "never-created").exists())
+
+    def test_list_profile_prints_variable_names_never_values(self):
+        """Listing one profile shows what it defines without decrypted values."""
+        for option in ("--list", "-l"):
+            with self.subTest(option=option):
+                result = self.run_cli(option, "first")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(sorted(result.stdout.splitlines()), ["FIRST_ONLY", "MARKER"])
+                self.assertNotIn("kept", result.stdout + result.stderr)
+
+    def test_list_failures(self):
+        """Missing and broken profiles fail, value options and extra names are usage errors."""
+        self.assertEqual(self.run_cli("--list", "absent").returncode, 66)
+        broken = self.run_cli("--list", "broken")
+        self.assertNotEqual(broken.returncode, 0)
+        self.assertEqual(broken.stdout, "")
+        self.assertEqual(self.run_cli("--list", "../first").returncode, 64)
+        for args in (("first", "second"), ("first", "--show-value"), ("--show-value",)):
+            with self.subTest(args=args):
+                result = self.run_cli("--list", *args)
+                self.assertEqual(result.returncode, 64)
+                self.assertEqual(result.stdout, "")
+
+    def test_unset_removes_only_named_variables_and_preserves_recipients(self):
+        """Removal works even after creation rules no longer match."""
+        profile = self.profiles / "first.env"
+        recipients = [line for line in profile.read_bytes().splitlines()
+                      if line.startswith(b"sops_pgp__")]
+        self.config.write_text("creation_rules: []\n", encoding="utf-8")
+        result = self.run_cli("--unset", "first", "MARKER", "MARKER")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assert_child("first", 'import os; assert "MARKER" not in os.environ; '
+                          'assert os.environ["FIRST_ONLY"] == "kept"')
+        self.assertEqual([line for line in profile.read_bytes().splitlines()
+                          if line.startswith(b"sops_pgp__")], recipients)
+        if os.name != "nt":
+            self.assertEqual(profile.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(list(self.profiles.glob(".envchain-*.env")), [])
+
+    def test_unset_ignores_variables_the_profile_does_not_hold(self):
+        """Removing an absent name succeeds and leaves the ciphertext untouched."""
+        profile = self.profiles / "first.env"
+        before = profile.read_bytes()
+        result = self.run_cli("--unset", "first", "NEVER_SET")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(profile.read_bytes(), before)
+        mixed = self.run_cli("--unset", "first", "NEVER_SET", "MARKER")
+        self.assertEqual(mixed.returncode, 0, mixed.stderr)
+        self.assertEqual(self.run_cli("--list", "first").stdout.splitlines(), ["FIRST_ONLY"])
+
+    def test_unset_of_the_last_variable_deletes_the_profile(self):
+        """An emptied profile disappears from the directory and from --list."""
+        result = self.run_cli("--unset", "second", "MARKER")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.profiles / "second.env").exists())
+        self.assertNotIn("second", self.run_cli("--list").stdout.splitlines())
+        self.assertEqual(self.run_cli("second", sys.executable, "-c", "pass").returncode, 66)
+
+    def test_unset_failures_leave_profiles_untouched(self):
+        """Missing, broken and misnamed targets change nothing on disk."""
+        self.assertEqual(self.run_cli("--unset", "absent", "VALUE").returncode, 66)
+        self.assertFalse((self.profiles / "absent.env").exists())
+        self.assertFalse((self.profiles / ".absent.env.lock").exists())
+        broken = self.profiles / "broken.env"
+        before = broken.read_bytes()
+        self.assertNotEqual(self.run_cli("--unset", "broken", "VALUE").returncode, 0)
+        self.assertEqual(broken.read_bytes(), before)
+        first = (self.profiles / "first.env").read_bytes()
+        for args in (("first",), (), ("first", "BAD-NAME"), ("first", "sops_version"),
+                     ("../first", "MARKER")):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_cli("--unset", *args).returncode, 64)
+        self.assertEqual((self.profiles / "first.env").read_bytes(), first)
+
+    @unittest.skipIf(os.name == "nt", "POSIX symbolic links")
+    def test_unset_refuses_a_symlinked_profile(self):
+        """Removal never writes through a symlink to another profile."""
+        target = self.profiles / "first.env"
+        before = target.read_bytes()
+        link = self.profiles / "linked-unset.env"
+        link.unlink(missing_ok=True)
+        link.symlink_to(target)
+        try:
+            result = self.run_cli("--unset", "linked-unset", "MARKER")
+            self.assertEqual(result.returncode, 64)
+            self.assertEqual(target.read_bytes(), before)
+            self.assertTrue(link.is_symlink())
+        finally:
+            link.unlink(missing_ok=True)
+
     def test_concurrent_writers_preserve_both_updates(self):
         """Profile locks serialize writers instead of losing unrelated updates."""
         commands = [[sys.executable, str(SCRIPT), "--set", "first", key]
