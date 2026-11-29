@@ -75,8 +75,8 @@ original untouched.
 
 - The default profile directory is `$XDG_CONFIG_HOME/envchain`
   (`~/.config/envchain`) on POSIX and `%APPDATA%\envchain` on Windows.
-  `ENVCHAIN_DIR` overrides both. Changing the default strands existing
-  profiles, so it is a major version.
+  `ENVCHAIN_DIR` overrides both. Changing the default again would strand
+  existing profiles.
 - Plaintext only ever lives in pipes and memory. No plaintext temp file, no
   value on a command line, no decrypted value printed.
 - SOPS stderr is captured and dropped on purpose (it can contain secrets).

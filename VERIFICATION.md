@@ -50,3 +50,17 @@ and Ctrl+C behavior require validation on a Windows runner or Windows machine.
   Ctrl+C behavior are still only covered by mocked tests or not at all.
 - First release published through the release workflow, which had never run
   before this tag.
+
+## 1.3.0 (2026-11-29)
+
+- Without `ENVCHAIN_DIR`, profiles are now read from `$XDG_CONFIG_HOME/envchain`
+  (`~/.config/envchain`) on Linux and `%APPDATA%\envchain` on Windows, no
+  longer from `~/secrets/shared`. 1.2.0 had been public for minutes, so this
+  ships as a minor version.
+- Six unit tests cover the directory resolution on both platforms, with the
+  Windows branch mocked. The integration test for the default directory runs
+  natively on the Ubuntu and Windows runners.
+- macOS suite: 34 tests discovered, 33 passed, one skipped (native Windows and
+  PowerShell). The CI matrix passed on the pull request.
+- No profile was migrated: an existing `~/secrets/shared` needs `ENVCHAIN_DIR`
+  or a move.
