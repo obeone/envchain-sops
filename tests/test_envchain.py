@@ -349,6 +349,19 @@ class EnvchainTests(unittest.TestCase):
                 self.assertEqual(sorted(result.stdout.splitlines()), ["FIRST_ONLY", "MARKER"])
                 self.assertNotIn("kept", result.stdout + result.stderr)
 
+    @unittest.skipIf(os.name == "nt", "POSIX symbolic links")
+    def test_list_profile_refuses_a_symlinked_profile(self):
+        """Naming a symlink never decrypts its target, as --list never shows it."""
+        link = self.profiles / "linked-list.env"
+        link.unlink(missing_ok=True)
+        link.symlink_to(self.profiles / "first.env")
+        try:
+            result = self.run_cli("--list", "linked-list")
+            self.assertEqual(result.returncode, 64)
+            self.assertEqual(result.stdout, "")
+        finally:
+            link.unlink(missing_ok=True)
+
     def test_list_failures(self):
         """Missing and broken profiles fail, value options and extra names are usage errors."""
         self.assertEqual(self.run_cli("--list", "absent").returncode, 66)
@@ -637,6 +650,32 @@ class PlatformTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("envchain_sops", SCRIPT)
         self.module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.module)
+
+    def test_windows_unset_matches_names_case_insensitively(self):
+        """Windows removes the stored spelling of a name, once, whatever case is typed."""
+        current = {"Token": "a", "OTHER": "b"}
+        self.assertEqual(
+            self.module.stored_names(current, ["TOKEN", "token", "MISSING"], windows=True),
+            ["Token"])
+        self.assertEqual(
+            self.module.stored_names(current, ["TOKEN", "OTHER"], windows=False), ["OTHER"])
+
+    def test_unset_keeps_a_profile_replaced_before_its_deletion(self):
+        """Emptying a profile never deletes a version written after it was read."""
+        with tempfile.TemporaryDirectory(prefix="envchain-test-") as name:
+            directory = Path(name)
+            profile = directory / "raced.env"
+            profile.write_bytes(b"old ciphertext\n")
+
+            def replaced_meanwhile(executable, path):
+                """Stand in for SOPS while another writer replaces the profile."""
+                profile.write_bytes(b"new ciphertext\n")
+                return {"ONLY": "value"}
+
+            with mock.patch.object(self.module, "decrypt", side_effect=replaced_meanwhile):
+                with self.assertRaises(self.module.EnvchainError):
+                    self.module.unset_variables("raced", ["ONLY"], directory, "sops")
+            self.assertEqual(profile.read_bytes(), b"new ciphertext\n")
 
     def test_windows_names_are_case_insensitive(self):
         """The later profile wins even when names differ only in case."""
