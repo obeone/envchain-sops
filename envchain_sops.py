@@ -24,7 +24,9 @@ DEVICES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {
     prefix + str(number) for prefix in ("COM", "LPT") for number in range(1, 10)
 }
 USAGE = """Usage: envchain PROFILE[,PROFILE...] [--] COMMAND [ARGUMENT...]
-       envchain --set [--noecho|-n] PROFILE VARIABLE [VARIABLE...]
+       envchain (--set|-s) [--echo|-e] [--noecho|-n] PROFILE VARIABLE [VARIABLE...]
+       envchain --unset PROFILE VARIABLE [VARIABLE...]
+       envchain (--list|-l) [PROFILE]
 
 Load SOPS-encrypted PROFILE.env files into COMMAND.
 Profiles load left to right; later profiles override earlier variables.
@@ -32,6 +34,10 @@ Profiles live in ~/.config/envchain (XDG_CONFIG_HOME is honoured), or in
 %APPDATA%\\envchain on Windows. Set ENVCHAIN_DIR to use another directory.
 --set prompts for each value and updates only the named variables.
 Typed values are echoed so pasted input can be checked; --noecho hides them.
+--unset removes the named variables; a profile left empty is deleted.
+--list prints the profile names, or the variable names of PROFILE.
+--require-passphrase (-p) and --no-require-passphrase (-P) are accepted after
+--set for compatibility with the Keychain envchain and have no effect.
 Requires Python >= 3.10 and SOPS >= 3.11 in PATH.
 
 Examples:
@@ -267,6 +273,40 @@ def read_value(profile, key, echo=True):
     return value
 
 
+def commit_staging(executable, staging, path, original, expected):
+    """Verify a staged ciphertext, then atomically replace the profile with it.
+
+    Parameters
+    ----------
+    executable : str
+        Absolute path of the SOPS executable.
+    staging : pathlib.Path
+        Encrypted candidate, in the same directory as ``path``.
+    path : pathlib.Path
+        Profile to replace.
+    original : bytes or None
+        Ciphertext read under the lock, ``None`` when the profile is new.
+    expected : dict
+        Variables the candidate must decrypt to.
+
+    Raises
+    ------
+    EnvchainError
+        If the candidate decrypts to anything else, or if the profile changed
+        since ``original`` was read. The profile is left untouched.
+    """
+    if decrypt(executable, staging) != expected:
+        raise EnvchainError("encrypted profile verification failed; profile unchanged")
+    require_regular(path)
+    if (path.read_bytes() if path.exists() else None) != original:
+        raise EnvchainError("profile changed concurrently; refusing to overwrite it")
+    if not WINDOWS:
+        os.chmod(staging, 0o600)
+    with staging.open("rb+") as stored:
+        os.fsync(stored.fileno())
+    os.replace(staging, path)
+
+
 def save_profile(profile, keys, directory, executable, echo=True):
     """Verify ciphertext and atomically commit a complete encrypted update."""
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -294,18 +334,126 @@ def save_profile(profile, keys, directory, executable, echo=True):
                 for key, value in values.items():
                     run_sops(executable, ["set", "--value-stdin", str(staging), json.dumps([key])],
                              directory, json.dumps(value).encode("utf-8"))
-            if decrypt(executable, staging) != expected:
-                raise EnvchainError("encrypted profile verification failed; profile unchanged")
-            require_regular(path)
-            if (path.read_bytes() if path.exists() else None) != original:
-                raise EnvchainError("profile changed concurrently; refusing to overwrite it")
-            if not WINDOWS:
-                os.chmod(staging, 0o600)
-            with staging.open("rb+") as stored:
-                os.fsync(stored.fileno())
-            os.replace(staging, path)
+            commit_staging(executable, staging, path, original, expected)
         finally:
             staging.unlink(missing_ok=True)
+
+
+def unset_variables(profile, keys, directory, executable):
+    """Remove variables from an existing profile, keeping its recipients.
+
+    Names the profile does not hold are ignored, so the call is idempotent.
+    A profile left without any variable is deleted: SOPS has nothing to
+    authenticate in an empty document, and the Keychain envchain likewise
+    stops listing a namespace once its last variable is gone.
+
+    Parameters
+    ----------
+    profile : str
+        Validated profile name.
+    keys : list of str
+        Validated variable names to remove.
+    directory : pathlib.Path
+        Profile directory.
+    executable : str
+        Absolute path of the SOPS executable.
+
+    Raises
+    ------
+    EnvchainError
+        If the profile is missing, cannot be decrypted, or changed while the
+        update was staged. The profile is left untouched.
+    """
+    path = directory / (profile + ".env")
+    if not path.is_file():
+        raise EnvchainError("encrypted profile is missing or unreadable: " + str(path), 66)
+    with profile_lock(directory / ("." + profile + ".env.lock")):
+        require_regular(path)
+        original = path.read_bytes()
+        current = decrypt(executable, path)
+        removed = [key for key in keys if key in current]
+        if not removed:
+            return
+        expected = {key: value for key, value in current.items() if key not in removed}
+        if not expected:
+            path.unlink()
+            return
+        descriptor, filename = tempfile.mkstemp(prefix=".envchain-", suffix=".env", dir=directory)
+        staging = Path(filename)
+        try:
+            with os.fdopen(descriptor, "wb") as destination:
+                destination.write(original)
+            # Editing a ciphertext copy retains the original recipients.
+            for key in removed:
+                run_sops(executable, ["unset", str(staging), json.dumps([key])], directory)
+            commit_staging(executable, staging, path, original, expected)
+        finally:
+            staging.unlink(missing_ok=True)
+
+
+def list_profiles(directory):
+    """Return the names of the profiles stored in a directory.
+
+    Only regular ``NAME.env`` files with a valid profile name count, which
+    leaves out lock files, staging files and symlinks: the names returned are
+    exactly those the run flow would accept.
+
+    Parameters
+    ----------
+    directory : pathlib.Path
+        Profile directory, which may not exist.
+
+    Returns
+    -------
+    list of str
+        Sorted profile names, empty when the directory does not exist.
+    """
+    names = []
+    try:
+        entries = list(directory.iterdir())
+    except FileNotFoundError:
+        return names
+    for entry in entries:
+        if entry.suffix != ".env":
+            continue
+        try:
+            validate_profile(entry.stem)
+            require_regular(entry)
+        except EnvchainError:
+            continue
+        names.append(entry.stem)
+    return sorted(names)
+
+
+def list_variables(profile, directory, executable):
+    """Return the variable names of one profile, never their values.
+
+    The profile is decrypted rather than parsed, so the names come from a
+    document whose integrity SOPS has checked.
+
+    Parameters
+    ----------
+    profile : str
+        Validated profile name.
+    directory : pathlib.Path
+        Profile directory.
+    executable : str
+        Absolute path of the SOPS executable.
+
+    Returns
+    -------
+    list of str
+        Variable names in the order the profile stores them.
+
+    Raises
+    ------
+    EnvchainError
+        If the profile is missing or cannot be decrypted.
+    """
+    path = directory / (profile + ".env")
+    if not path.is_file():
+        raise EnvchainError("encrypted profile is missing or unreadable: " + str(path), 66)
+    return list(decrypt(executable, path))
 
 
 def main(argv=None):
@@ -318,17 +466,48 @@ def main(argv=None):
         if arguments == ["--version"]:
             print(DISTRIBUTION + " " + installed_version())
             return 0
-        if arguments and arguments[0] == "--set":
+        if arguments and arguments[0] in ("--set", "-s"):
             arguments.pop(0)
             echo = True
-            if arguments and arguments[0] in ("--noecho", "-n"):
-                arguments.pop(0)
-                echo = False
+            while arguments and arguments[0].startswith("-"):
+                option = arguments.pop(0)
+                if option in ("--noecho", "-n"):
+                    echo = False
+                elif option in ("--echo", "-e"):
+                    echo = True
+                elif option in ("--require-passphrase", "-p", "--no-require-passphrase", "-P"):
+                    # Keychain access control has no SOPS counterpart. Accepting
+                    # the flag keeps scripts written for the Keychain envchain
+                    # working; saying so avoids implying a protection.
+                    print("envchain: " + option + " has no effect on SOPS profiles; ignored",
+                          file=sys.stderr)
+                else:
+                    raise EnvchainError(USAGE.rstrip(), 64)
             if len(arguments) < 2:
                 raise EnvchainError(USAGE.rstrip(), 64)
             profile = validate_profile(arguments[0])
             keys = list(dict.fromkeys(validate_variable(key) for key in arguments[1:]))
             save_profile(profile, keys, profile_directory(), sops_executable(), echo)
+            return 0
+        if arguments and arguments[0] == "--unset":
+            arguments.pop(0)
+            if len(arguments) < 2:
+                raise EnvchainError(USAGE.rstrip(), 64)
+            profile = validate_profile(arguments[0])
+            keys = list(dict.fromkeys(validate_variable(key) for key in arguments[1:]))
+            unset_variables(profile, keys, profile_directory(), sops_executable())
+            return 0
+        if arguments and arguments[0] in ("--list", "-l"):
+            arguments.pop(0)
+            if len(arguments) > 1 or (arguments and arguments[0].startswith("-")):
+                raise EnvchainError(USAGE.rstrip(), 64)
+            if arguments:
+                names = list_variables(validate_profile(arguments[0]), profile_directory(),
+                                       sops_executable())
+            else:
+                names = list_profiles(profile_directory())
+            for name in names:
+                print(name)
             return 0
         if len(arguments) < 2:
             raise EnvchainError(USAGE.rstrip(), 64)
