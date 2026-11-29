@@ -273,6 +273,59 @@ def read_value(profile, key, echo=True):
     return value
 
 
+def require_unchanged(path, original):
+    """Refuse to touch a profile that is no longer the one read under the lock.
+
+    The lock only holds back writers that take it. ``sops edit`` or a file
+    synchroniser can still replace the profile meanwhile, and overwriting or
+    deleting that newer version would lose it.
+
+    Parameters
+    ----------
+    path : pathlib.Path
+        Profile about to be replaced or deleted.
+    original : bytes or None
+        Ciphertext read under the lock, ``None`` when the profile is new.
+
+    Raises
+    ------
+    EnvchainError
+        If the profile is not a regular file or its content changed.
+    """
+    require_regular(path)
+    if (path.read_bytes() if path.exists() else None) != original:
+        raise EnvchainError("profile changed concurrently; refusing to overwrite it")
+
+
+def stored_names(current, keys, windows=WINDOWS):
+    """Map requested variable names to the spelling a profile stores.
+
+    Windows environment names are case-insensitive, so ``TOKEN`` must remove
+    a stored ``Token``: left alone, that variable would still reach the next
+    command. ``decrypt`` already rejects a profile holding two names that
+    differ only by case, so each request matches at most one stored name.
+
+    Parameters
+    ----------
+    current : dict
+        Decrypted variables of the profile.
+    keys : list of str
+        Requested variable names.
+    windows : bool, optional
+        Whether to match names case-insensitively.
+
+    Returns
+    -------
+    list of str
+        Stored names to remove, without duplicates, in request order.
+    """
+    if not windows:
+        return [key for key in keys if key in current]
+    spelling = {name.upper(): name for name in current}
+    return list(dict.fromkeys(spelling[key.upper()] for key in keys
+                              if key.upper() in spelling))
+
+
 def commit_staging(executable, staging, path, original, expected):
     """Verify a staged ciphertext, then atomically replace the profile with it.
 
@@ -297,9 +350,7 @@ def commit_staging(executable, staging, path, original, expected):
     """
     if decrypt(executable, staging) != expected:
         raise EnvchainError("encrypted profile verification failed; profile unchanged")
-    require_regular(path)
-    if (path.read_bytes() if path.exists() else None) != original:
-        raise EnvchainError("profile changed concurrently; refusing to overwrite it")
+    require_unchanged(path, original)
     if not WINDOWS:
         os.chmod(staging, 0o600)
     with staging.open("rb+") as stored:
@@ -371,11 +422,12 @@ def unset_variables(profile, keys, directory, executable):
         require_regular(path)
         original = path.read_bytes()
         current = decrypt(executable, path)
-        removed = [key for key in keys if key in current]
+        removed = stored_names(current, keys)
         if not removed:
             return
         expected = {key: value for key, value in current.items() if key not in removed}
         if not expected:
+            require_unchanged(path, original)
             path.unlink()
             return
         descriptor, filename = tempfile.mkstemp(prefix=".envchain-", suffix=".env", dir=directory)
@@ -453,6 +505,8 @@ def list_variables(profile, directory, executable):
     path = directory / (profile + ".env")
     if not path.is_file():
         raise EnvchainError("encrypted profile is missing or unreadable: " + str(path), 66)
+    # --list leaves symlinks out, so naming one must not decrypt its target.
+    require_regular(path)
     return list(decrypt(executable, path))
 
 
