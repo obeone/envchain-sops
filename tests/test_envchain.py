@@ -42,7 +42,11 @@ class EnvchainTests(unittest.TestCase):
              "--quick-generate-key", "Envchain Test <test@example.invalid>",
              "rsa2048", "encr", "0"], env=cls.env, capture_output=True, timeout=60)
         if result.returncode:
-            raise RuntimeError("Could not generate disposable test recipient")
+            # The key is disposable and has no passphrase, so gpg's own
+            # diagnostics are safe to show and are the only clue on a runner.
+            raise RuntimeError(
+                "Could not generate disposable test recipient with " + gpg + ": "
+                + result.stderr.decode(errors="replace").strip())
         listing = subprocess.check_output(
             [gpg, "--batch", "--with-colons", "--list-keys"], env=cls.env,
             stderr=subprocess.DEVNULL, text=True)
