@@ -1,0 +1,80 @@
+name: Release
+
+# Publishing a GitHub release on a tag such as v1.2.3 builds version 1.2.3,
+# uploads it to PyPI and attaches the same files to the release. The version
+# is read from the tag by setuptools-scm; no file holds a number to bump.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # setuptools-scm needs the tags, which a shallow clone leaves out.
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Build the wheel and the source distribution
+        run: |
+          python -m pip install build
+          python -m build
+      - name: Check that the built version is the release tag
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        shell: bash
+        run: |
+          # A tag that is not vX.Y.Z, or a build from the wrong commit, would
+          # otherwise publish an unexpected version that PyPI never lets go.
+          version="${TAG#v}"
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Release tag '$TAG' is not of the form v1.2.3" >&2
+            exit 1
+          fi
+          ls "dist/envchain_sops-$version-py3-none-any.whl" \
+             "dist/envchain_sops-$version.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  pypi:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/envchain-sops/
+    permissions:
+      # Trusted publishing: PyPI accepts the workflow's OIDC token, so no
+      # API token is stored in the repository.
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+
+  assets:
+    needs: pypi
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - name: Attach the built files to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" dist/* --clobber
