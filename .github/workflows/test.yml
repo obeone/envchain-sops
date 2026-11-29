@@ -1,0 +1,63 @@
+name: Test portable envchain
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ['3.10', '3.13']
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Locate Windows GnuPG
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command gpg -ErrorAction SilentlyContinue)) {
+            $candidates = @('C:\Program Files\Git\usr\bin', 'C:\Program Files (x86)\GnuPG\bin')
+            $directory = $candidates | Where-Object { Test-Path (Join-Path $_ 'gpg.exe') } | Select-Object -First 1
+            if (-not $directory) { throw 'GnuPG is required for integration tests' }
+            Add-Content -Path $env:GITHUB_PATH -Value $directory
+          }
+      - name: Install SOPS from an upstream release
+        shell: python {0}
+        run: |
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import urllib.request
+
+          base = 'https://api.github.com/repos/getsops/sops/releases/tags/v3.11.0'
+          with urllib.request.urlopen(base) as response:
+              release = json.load(response)
+          suffix = '.amd64.exe' if os.name == 'nt' else '.linux.amd64'
+          binary = next(asset for asset in release['assets'] if asset['name'].endswith(suffix))
+          sums = next(asset for asset in release['assets'] if asset['name'].endswith('.checksums.txt'))
+          with urllib.request.urlopen(binary['browser_download_url']) as response:
+              payload = response.read()
+          with urllib.request.urlopen(sums['browser_download_url']) as response:
+              checksums = response.read().decode()
+          expected = next(line.split()[0] for line in checksums.splitlines()
+                          if line.split()[-1].lstrip('*') == binary['name'])
+          assert hashlib.sha256(payload).hexdigest() == expected, 'SOPS checksum mismatch'
+          directory = Path(os.environ['RUNNER_TEMP']) / 'envchain-sops-tools'
+          directory.mkdir(exist_ok=True)
+          destination = directory / ('sops.exe' if os.name == 'nt' else 'sops')
+          destination.write_bytes(payload)
+          destination.chmod(0o755)
+          with open(os.environ['GITHUB_PATH'], 'a', encoding='utf-8') as path:
+              path.write(str(directory) + '\n')
+      - name: Install envchain
+        run: python -m pip install .
+      - name: Run integration and platform tests
+        run: python -m unittest discover -s tests -v

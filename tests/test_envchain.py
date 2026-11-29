@@ -1,0 +1,390 @@
+"""Portable integration tests with real SOPS and disposable GPG recipients."""
+
+import json
+import importlib.util
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "envchain_sops.py"
+
+
+class EnvchainTests(unittest.TestCase):
+    """Check the public CLI without consulting personal profiles or keys."""
+
+    @classmethod
+    def setUpClass(cls):
+        """Generate an isolated recipient and seed encrypted test profiles."""
+        cls.temp = tempfile.TemporaryDirectory(prefix="envchain-test-")
+        cls.root = Path(cls.temp.name)
+        cls.home = cls.root / "gnupg"
+        cls.home.mkdir(mode=0o700)
+        cls.profiles = cls.root / "profiles with spaces"
+        cls.profiles.mkdir()
+        cls.env = dict(os.environ, GNUPGHOME=str(cls.home),
+                       ENVCHAIN_DIR=str(cls.profiles), SOPS_DISABLE_VERSION_CHECK="1")
+        for name in ("SOPS_CONFIG", "SOPS_GPG_EXEC", "SOPS_PGP_FP", "SOPS_AGE_RECIPIENTS"):
+            cls.env.pop(name, None)
+        gpg = shutil.which("gpg")
+        if not gpg or not shutil.which("sops"):
+            raise RuntimeError("Integration tests require gpg and SOPS >= 3.11 in PATH")
+        cls.gpg = gpg
+        result = subprocess.run(
+            [gpg, "--batch", "--pinentry-mode", "loopback", "--passphrase", "",
+             "--quick-generate-key", "Envchain Test <test@example.invalid>",
+             "rsa2048", "encr", "0"], env=cls.env, capture_output=True, timeout=60)
+        if result.returncode:
+            raise RuntimeError("Could not generate disposable test recipient")
+        listing = subprocess.check_output(
+            [gpg, "--batch", "--with-colons", "--list-keys"], env=cls.env,
+            stderr=subprocess.DEVNULL, text=True)
+        cls.fingerprint = next(line.split(":")[9] for line in listing.splitlines()
+                               if line.startswith("fpr:"))
+        cls.config = cls.root / ".sops.yaml"
+        cls.rule = "creation_rules:\n  - pgp: " + cls.fingerprint + "\n"
+        cls.config.write_text(cls.rule, encoding="utf-8")
+        cls.seeds = {}
+        for name, values in (("first", {"MARKER": "first", "FIRST_ONLY": "kept"}),
+                             ("second", {"MARKER": "second"})):
+            encrypted = subprocess.run(
+                ["sops", "encrypt", "--input-type", "json", "--output-type", "dotenv",
+                 "--filename-override", str(cls.profiles / (name + ".env"))],
+                input=json.dumps(values).encode(), env=cls.env, cwd=cls.profiles,
+                capture_output=True, timeout=30)
+            if encrypted.returncode:
+                raise RuntimeError("Could not encrypt disposable test profile")
+            cls.seeds[name] = encrypted.stdout
+
+    @classmethod
+    def tearDownClass(cls):
+        """Stop the disposable agent and remove its keys and encrypted files."""
+        gpgconf = shutil.which("gpgconf")
+        if gpgconf:
+            subprocess.run([gpgconf, "--kill", "gpg-agent"], env=cls.env,
+                           capture_output=True, timeout=10)
+        cls.temp.cleanup()
+
+    def setUp(self):
+        """Restore independent ciphertext and configuration for each test."""
+        self.config.write_text(self.rule, encoding="utf-8")
+        for name, ciphertext in self.seeds.items():
+            (self.profiles / (name + ".env")).write_bytes(ciphertext)
+        (self.profiles / "broken.env").write_text("invalid ciphertext\n", encoding="utf-8")
+
+    def run_cli(self, *arguments, data=None, env=None):
+        """Run the standalone entry point with bounded, captured streams."""
+        return subprocess.run([sys.executable, str(SCRIPT), *arguments],
+                              env=env or self.env, input=data, text=True,
+                              capture_output=True, timeout=30)
+
+    def assert_child(self, profiles, expression, *arguments):
+        """Assert child behavior without sending its environment to stdout."""
+        result = self.run_cli(profiles, sys.executable, "-c", expression, *arguments)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_help_and_usage(self):
+        """Help succeeds and incomplete requests use the usage exit code."""
+        self.assertEqual(self.run_cli("--help").returncode, 0)
+        for args in ((), ("first",), ("first", "--"), ("--set", "first")):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_cli(*args).returncode, 64)
+
+    def test_merges_profiles_left_to_right(self):
+        """Later profiles override duplicates while retaining other names."""
+        self.assert_child("first,second", 'import os; assert os.environ["MARKER"] == "second"; '
+                          'assert os.environ["FIRST_ONLY"] == "kept"')
+        self.assert_child("second,first", 'import os; assert os.environ["MARKER"] == "first"')
+
+    def test_preserves_parent_environment(self):
+        """Decrypted values are passed to children without changing the caller."""
+        before = os.environ.get("MARKER")
+        self.assert_child("first", 'import os; assert os.environ["MARKER"] == "first"')
+        self.assertEqual(os.environ.get("MARKER"), before)
+
+    def test_literal_argument_boundaries(self):
+        """Empty strings, Unicode and shell syntax remain literal arguments."""
+        arguments = ["", "two words", "single'quote", '"double"', "line\nbreak",
+                     "$(exit 99)", "; exit 99", "*", "\\", "café", "C:\\with spaces\\"]
+        result = self.run_cli("first,second", sys.executable, "-c",
+                              "import json,sys; print(json.dumps(sys.argv[1:]))", *arguments)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), arguments)
+
+    def test_nested_invocations(self):
+        """Existing nested invocation syntax continues to merge environments."""
+        self.assert_child("first", 'import subprocess,sys; '
+                          'sys.exit(subprocess.call([sys.executable,sys.argv[1],"second",'
+                          'sys.executable,"-c",\'import os; assert os.environ["MARKER"] == "second"\']))',
+                          str(SCRIPT))
+
+    def test_streams_and_exit_status(self):
+        """Child stdin, stdout, stderr and status pass through unchanged."""
+        result = self.run_cli("first", "--", sys.executable, "-c",
+                              'import sys; sys.stdout.write(sys.stdin.read()); '
+                              'sys.stderr.write("child stderr\\n"); sys.exit(42)', data="payload\n")
+        self.assertEqual(result.returncode, 42)
+        self.assertEqual(result.stdout, "payload\n")
+        self.assertEqual(result.stderr, "child stderr\n")
+
+    def test_missing_or_broken_later_profile_blocks_child(self):
+        """No child starts until all requested profiles have decrypted."""
+        marker = self.root / "must-not-run"
+        for profiles in ("first,absent", "first,broken"):
+            result = self.run_cli(profiles, sys.executable, "-c",
+                                  "from pathlib import Path; import sys; Path(sys.argv[1]).touch()",
+                                  str(marker))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(marker.exists())
+
+    def test_invalid_profile_names(self):
+        """Traversal, empty entries and Windows devices fail consistently."""
+        for profile in ("../first", "/first", "first,", ",first", "first,,second",
+                        "first,../second", "CON", "nul.data", "COM1", "LPT9", "first."):
+            with self.subTest(profile=profile):
+                self.assertEqual(self.run_cli(profile, sys.executable).returncode, 64)
+
+    def test_missing_executable(self):
+        """Missing targets report the conventional exit status."""
+        self.assertEqual(self.run_cli("first", "envchain-missing-executable").returncode, 127)
+
+    def test_default_profile_directory(self):
+        """Profile lookup uses the platform home directory without ENVCHAIN_DIR."""
+        home = self.root / "fake-home"
+        default = home / "secrets" / "shared"
+        default.mkdir(parents=True, exist_ok=True)
+        (default / "first.env").write_bytes(self.seeds["first"])
+        environment = dict(self.env, HOME=str(home), USERPROFILE=str(home))
+        environment.pop("ENVCHAIN_DIR")
+        result = self.run_cli("first", sys.executable, "-c", "pass", env=environment)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_creates_ciphertext_without_plaintext_files(self):
+        """Creation uses stdin and writes only encrypted profile content."""
+        result = self.run_cli("--set", "created", "FIRST", "EMPTY", data="synthetic-value\n\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertNotIn("synthetic-value", result.stderr)
+        profile = self.profiles / "created.env"
+        self.assertNotIn(b"synthetic-value", profile.read_bytes())
+        if os.name != "nt":
+            self.assertEqual(profile.stat().st_mode & 0o777, 0o600)
+        self.assert_child("created", 'import os; assert os.environ["FIRST"] == "synthetic-value"; '
+                          'assert os.environ["EMPTY"] == ""')
+        self.assertEqual(list(self.profiles.glob(".envchain-*.env")), [])
+
+    def test_updates_only_named_variables_and_preserves_recipients(self):
+        """Updates work even after creation rules no longer match."""
+        profile = self.profiles / "first.env"
+        recipients = [line for line in profile.read_bytes().splitlines()
+                      if line.startswith(b"sops_pgp__")]
+        self.config.write_text("creation_rules: []\n", encoding="utf-8")
+        result = self.run_cli("--set", "--noecho", "first", "MARKER", data="replacement\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_child("first", 'import os; assert os.environ["MARKER"] == "replacement"; '
+                          'assert os.environ["FIRST_ONLY"] == "kept"')
+        self.assertEqual([line for line in profile.read_bytes().splitlines()
+                          if line.startswith(b"sops_pgp__")], recipients)
+
+    def test_eof_preserves_original_ciphertext(self):
+        """An incomplete prompt never commits a partial update."""
+        before = (self.profiles / "first.env").read_bytes()
+        result = self.run_cli("--set", "first", "ONE", "TWO", data="one\n")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((self.profiles / "first.env").read_bytes(), before)
+
+    def test_broken_ciphertext_is_not_replaced(self):
+        """Failed decryption cannot erase an existing encrypted profile."""
+        profile = self.profiles / "broken.env"
+        before = profile.read_bytes()
+        result = self.run_cli("--set", "broken", "ONE", data="one\n")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(profile.read_bytes(), before)
+
+    def test_failed_creation_leaves_no_profile(self):
+        """Missing recipients do not leave plaintext or staging artifacts."""
+        self.config.write_text("creation_rules: []\n", encoding="utf-8")
+        profile = self.profiles / "failed-creation.env"
+        result = self.run_cli("--set", "failed-creation", "VALUE", data="synthetic-secret\n")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(profile.exists())
+        self.assertNotIn("synthetic-secret", result.stdout + result.stderr)
+        self.assertEqual(list(self.profiles.glob(".envchain-*.env")), [])
+
+    def test_invalid_variable_names(self):
+        """Assignments, reserved metadata and invalid identifiers are rejected."""
+        for key in ("VALUE=data", "BAD-NAME", "1VALUE", "sops_version", "SOPS_VERSION"):
+            with self.subTest(key=key):
+                self.assertEqual(self.run_cli("--set", "first", key, data="one\n").returncode, 64)
+
+    def test_values_remain_literal_and_duplicate_keys_prompt_once(self):
+        """Quoted data and repeated variable names retain predictable meaning."""
+        value = '  quotes\' " $() `literal` \\ café  '
+        result = self.run_cli("--set", "literal", "VALUE", "VALUE", data=value + "\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_child("literal", 'import os,sys; assert os.environ["VALUE"] == sys.argv[1]', value)
+
+    def test_concurrent_writers_preserve_both_updates(self):
+        """Profile locks serialize writers instead of losing unrelated updates."""
+        commands = [[sys.executable, str(SCRIPT), "--set", "first", key]
+                    for key in ("WRITER_ONE", "WRITER_TWO")]
+        processes = [subprocess.Popen(command, env=self.env, stdin=subprocess.PIPE,
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                     for command in commands]
+        for process in processes:
+            process.stdin.write("test-value\n")
+            process.stdin.flush()
+        for process in processes:
+            output, error = process.communicate(timeout=30)
+            self.assertEqual(process.returncode, 0, error)
+        self.assert_child("first", 'import os; assert os.environ["WRITER_ONE"] == "test-value"; '
+                          'assert os.environ["WRITER_TWO"] == "test-value"')
+
+    @unittest.skipUnless(os.name == "nt", "Native Windows and PowerShell coverage")
+    def test_powershell_calls_installed_native_command(self):
+        """PowerShell passes comma profiles to the installed exe without arrays."""
+        native = shutil.which("envchain")
+        self.assertIsNotNone(native, "Install the package before the Windows tests")
+        environment = dict(self.env, ENVCHAIN_TEST_NATIVE=native, ENVCHAIN_TEST_PYTHON=sys.executable)
+        expression = ('& $env:ENVCHAIN_TEST_NATIVE first,second $env:ENVCHAIN_TEST_PYTHON '
+                      '-c \'import os; assert os.environ["MARKER"] == "second"\'; exit $LASTEXITCODE')
+        result = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command", expression],
+                                env=environment, text=True, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def run_terminal_set(self, profile, value, *options):
+        """Answer one --set prompt through a real pseudo-terminal and return its transcript."""
+        import pty
+        import select
+        master, slave = pty.openpty()
+        process = subprocess.Popen([sys.executable, str(SCRIPT), "--set", *options, profile, "VALUE"],
+                                   env=self.env, stdin=slave, stdout=slave, stderr=slave,
+                                   start_new_session=True, close_fds=True)
+        os.close(slave)
+        transcript = b""
+        submitted = False
+        prompt = profile.encode() + b".VALUE: "
+        try:
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                if select.select([master], [], [], 0.1)[0]:
+                    try:
+                        transcript += os.read(master, 4096)
+                    except OSError:
+                        break
+                if not submitted and prompt in transcript:
+                    os.write(master, value + b"\n")
+                    submitted = True
+                if process.poll() is not None:
+                    break
+            self.assertTrue(submitted)
+            self.assertEqual(process.wait(timeout=5), 0)
+            # Drain whatever the terminal still holds, so echo checks see everything.
+            while select.select([master], [], [], 0.1)[0]:
+                try:
+                    chunk = os.read(master, 4096)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                transcript += chunk
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+            os.close(master)
+        return transcript
+
+    @unittest.skipIf(os.name == "nt", "POSIX terminal coverage")
+    def test_terminal_input_is_echoed_by_default(self):
+        """Typed values are echoed, like envchain on macOS, so pastes can be checked."""
+        transcript = self.run_terminal_set("terminal", b"echoed-synthetic-value")
+        self.assertIn(b"echoed-synthetic-value", transcript)
+        self.assert_child("terminal", 'import os; assert os.environ["VALUE"] == "echoed-synthetic-value"')
+
+    @unittest.skipIf(os.name == "nt", "POSIX terminal coverage")
+    def test_terminal_input_is_hidden_with_noecho(self):
+        """--noecho and -n never echo a prompted profile value."""
+        for option, profile in (("--noecho", "hidden"), ("-n", "short")):
+            with self.subTest(option=option):
+                value = b"hidden-synthetic-" + profile.encode()
+                transcript = self.run_terminal_set(profile, value, option)
+                self.assertNotIn(value, transcript)
+                self.assert_child(profile, 'import os; assert os.environ["VALUE"] == "%s"'
+                                  % value.decode())
+
+    @unittest.skipIf(os.name == "nt", "POSIX symbolic links")
+    def test_set_refuses_symlinked_profile_and_lock(self):
+        """Updates never follow a symlink to an unrelated encrypted file."""
+        profile = self.profiles / "first.env"
+        original = profile.read_bytes()
+        link = self.profiles / "symlink.env"
+        link.symlink_to(profile)
+        try:
+            self.assertEqual(self.run_cli("--set", "symlink", "VALUE", data="one\n").returncode, 64)
+            self.assertEqual(profile.read_bytes(), original)
+        finally:
+            link.unlink()
+        lock = self.profiles / ".linked-lock.env.lock"
+        lock.symlink_to(profile)
+        try:
+            self.assertEqual(self.run_cli("--set", "linked-lock", "VALUE", data="one\n").returncode, 64)
+            self.assertEqual(profile.read_bytes(), original)
+        finally:
+            lock.unlink()
+
+
+class PlatformTests(unittest.TestCase):
+    """Exercise Windows-specific contracts without claiming native execution."""
+
+    def setUp(self):
+        """Import a fresh module without running its command entry point."""
+        spec = importlib.util.spec_from_file_location("envchain_sops", SCRIPT)
+        self.module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.module)
+
+    def test_windows_names_are_case_insensitive(self):
+        """The later profile wins even when names differ only in case."""
+        result = self.module.merge_environment({"Path": "old", "Keep": "yes"},
+                                               {"PATH": "new"}, windows=True)
+        self.assertEqual(result, {"PATH": "new", "Keep": "yes"})
+
+    def test_windows_executes_resolved_profile_path(self):
+        """The profile's PATH selects the actual executable on Windows."""
+        with tempfile.TemporaryDirectory() as directory:
+            profile = Path(directory) / "first.env"
+            profile.touch()
+            with (mock.patch.object(self.module, "WINDOWS", True),
+                  mock.patch.object(self.module, "decrypt", return_value={"PATH": "profile-bin"}),
+                  mock.patch.object(self.module.shutil, "which", return_value="C:/profile-bin/tool.exe"),
+                  mock.patch.object(self.module.subprocess, "Popen") as popen):
+                popen.return_value.wait.return_value = 42
+                self.assertEqual(self.module.execute(["first"], ["tool", "argument"],
+                                                     Path(directory), "sops"), 42)
+                self.assertEqual(popen.call_args.args[0], ["C:/profile-bin/tool.exe", "argument"])
+
+    def test_getpass_fallback_never_echoes_values(self):
+        """An unavailable hidden console produces a safe failure."""
+        with (mock.patch.object(self.module.sys.stdin, "isatty", return_value=True),
+              mock.patch.object(self.module.getpass, "getpass", side_effect=getpass_warning)):
+            with self.assertRaises(self.module.getpass.GetPassWarning):
+                self.module.read_value("first", "VALUE", echo=False)
+
+
+def getpass_warning(*args, **kwargs):
+    """Simulate the stdlib fallback warning without consuming any value."""
+    import warnings
+    import getpass
+    warnings.warn("Cannot disable echo", getpass.GetPassWarning)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

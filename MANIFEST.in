@@ -1,0 +1,3 @@
+include .gitignore
+include VERIFICATION.md
+recursive-include .github *.yml
