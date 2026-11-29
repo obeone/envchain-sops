@@ -1,0 +1,119 @@
+# AGENTS.md
+
+This file provides guidance to coding agents (Claude Code, Codex and others) when working with code in this repository.
+
+## What this is
+
+`envchain-sops` is a portable replacement for `envchain`: it decrypts
+SOPS-encrypted dotenv profiles and runs a command with them in its
+environment. One standard-library-only module, `envchain_sops.py`, serves
+Linux and Windows, both as the `envchain` console entry point
+(`envchain_sops:main`) and as a standalone executable script.
+
+It exists for the machines where the original Keychain or Secret Service
+`envchain` cannot work: headless Linux, SSH sessions, containers, Windows.
+macOS is deliberately out of scope: there the Keychain-backed
+[envchain-xtra](https://envchain-xtra.org/) is the right tool. The suite
+passing on a Mac is a development convenience, not a support claim.
+
+Native Windows behaviour is unverified until `.github/workflows/test.yml`
+has passed on a Windows runner: only mocked unit tests
+cover it (see `VERIFICATION.md`).
+
+## Commands
+
+Tests need `sops` (3.11 or newer) and `gpg` in `PATH`. They build a
+disposable GPG home and never touch personal profiles or keys.
+
+```bash
+python3 -m unittest discover -s tests -v                    # full suite
+python3 -m unittest discover -s tests -k test_nested        # tests matching a pattern
+python3 -m unittest tests.test_envchain.EnvchainTests.test_help_and_usage
+python3 envchain_sops.py --version                          # run without installing
+uv build                                                    # wheel and sdist
+```
+
+No install step is needed before testing: the suite runs
+`sys.executable envchain_sops.py` from the source tree. Only the
+Windows-only PowerShell test uses the installed launcher. There is no linter
+or formatter configured.
+
+`uv tool install .` replaces the `envchain` already on `PATH`
+(`~/.local/bin/envchain` on Greg's machines). Do not run it as a test.
+
+## Architecture
+
+Two flows share `main()`, and both speak to SOPS through `run_sops()`.
+
+**Run flow** (`envchain PROFILE[,PROFILE...] [--] COMMAND`):
+`main` validates each profile name, then `execute` decrypts every profile
+and merges them left to right before anything starts. All profiles must
+decrypt or the child never runs. POSIX then calls `os.execvpe`, so the
+wrapper disappears (PID and signals belong to the child). Windows resolves
+the executable against the profile's `PATH` with `shutil.which`, refuses
+`.cmd`/`.bat`, spawns with `Popen` and waits; on Ctrl+C it gives the child
+five seconds before terminating it and returns 130.
+
+**Set flow** (`envchain --set [--noecho|-n] PROFILE VARIABLE...`):
+`save_profile` takes `profile_lock`, decrypts the existing profile, reads
+values with `read_value`, then builds the result in a staging file created
+by `mkstemp` in the profile directory. It decrypts the staging file and
+compares it with the expected mapping, re-checks that the destination did
+not change, fsyncs, and `os.replace`s it into place. Any failure leaves the
+original untouched.
+
+**SOPS contract.** Profiles are dotenv on disk and JSON in memory:
+
+- `sops decrypt --input-type dotenv --output-type json PATH`
+- new profile: `sops encrypt --input-type json --output-type dotenv
+  --filename-override PATH`, JSON on stdin, so `.sops.yaml` creation rules
+  match the real profile path
+- existing profile: copy the ciphertext to the staging file, then
+  `sops set --value-stdin STAGING '["KEY"]'` once per variable
+
+## Invariants worth knowing before editing
+
+- Plaintext only ever lives in pipes and memory. No plaintext temp file, no
+  value on a command line, no decrypted value printed.
+- SOPS stderr is captured and dropped on purpose (it can contain secrets).
+  Errors report the exit status only. Do not surface SOPS output to help
+  debugging.
+- An existing profile is updated with `sops set`, never re-encrypted, so its
+  recipients survive a change of `.sops.yaml` creation rules. Switching the
+  update path to decrypt-then-encrypt silently changes recipients.
+- Variable names starting with `sops_` (any case) are rejected: they collide
+  with SOPS dotenv metadata keys.
+- Profile names are flat ASCII. Path separators, empty comma elements,
+  Windows device names and trailing dots are rejected on every platform, not
+  only on Windows.
+- Profile, lock and staging files go through `require_regular`: symlinks,
+  reparse points and non-regular files are refused. The lock file
+  (`.PROFILE.env.lock`) is opened with `O_NOFOLLOW` and its identity is
+  re-checked. Lock files persist by design.
+- Locking is `fcntl.flock` on POSIX and a 60 second `msvcrt.locking` retry
+  loop on Windows.
+- Windows environment names are case-insensitive: `merge_environment`
+  replaces by case-folded name, and a profile holding two names that differ
+  only by case is an error.
+- New files are `0600` and the profile directory `0700` on POSIX. Windows
+  relies on the directory ACL.
+
+## Tests
+
+`tests/test_envchain.py` has two classes. `EnvchainTests` is end to end
+against real SOPS and GnuPG: `setUpClass` generates a passphrase-less RSA key
+in a temporary `GNUPGHOME`, writes a `.sops.yaml`, and points `ENVCHAIN_DIR`
+at a directory whose name contains spaces. `PlatformTests` imports the
+module and mocks `WINDOWS`, `shutil.which` and `Popen` to exercise the
+Windows branches on any host.
+
+Terminal prompt behaviour (echo by default, hidden with `--noecho`/`-n`) is
+tested through a real pseudo-terminal in `run_terminal_set`; those tests and
+the symlink test are skipped on Windows, the PowerShell test everywhere else.
+
+## Releasing
+
+The version lives in two places that must match: `VERSION` in
+`envchain_sops.py` and `version` in `pyproject.toml`. Each release appends a
+dated section to `VERIFICATION.md` stating what was run and, just as
+explicitly, what was not.
