@@ -104,9 +104,8 @@ machines where no such vault is open.
 
 ```bash
 uv tool install envchain-sops
-export ENVCHAIN_DIR="$HOME/secrets/shared"
-envchain --set myprofile API_TOKEN API_URL
-envchain myprofile env
+envchain --set github GITHUB_TOKEN
+envchain github gh repo list
 ```
 
 ---
@@ -171,8 +170,26 @@ profiles alone does not provide the ability to decrypt them.
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
-| `ENVCHAIN_DIR` | `~/secrets/shared` | Directory holding the `PROFILE.env` files |
+| `ENVCHAIN_DIR` | see below | Directory holding the `PROFILE.env` files |
 | `.sops.yaml` | none | Creation rule for new profiles, searched by SOPS from the profile directory |
+
+Without `ENVCHAIN_DIR`, profiles live in the user's configuration directory:
+
+| Platform | Default profile directory |
+| --- | --- |
+| Linux | `$XDG_CONFIG_HOME/envchain`, which is `~/.config/envchain` unless you moved it |
+| Windows | `%APPDATA%\envchain` |
+
+Set `ENVCHAIN_DIR` once, in your shell profile, to keep them elsewhere, for
+example in a synced or versioned directory:
+
+```bash
+export ENVCHAIN_DIR="$HOME/secrets/shared"
+```
+
+```powershell
+$env:ENVCHAIN_DIR = 'D:\secrets\shared'
+```
 
 Profile names are flat ASCII names. Path traversal, empty comma elements,
 Windows device names and trailing dots are rejected on both platforms.
@@ -204,17 +221,16 @@ envchain --set [--noecho|-n] PROFILE VARIABLE [VARIABLE...]
 ### Run commands
 
 ```bash
-export ENVCHAIN_DIR="$HOME/secrets/shared"
-envchain pg_perso,pgadmin_perso psql -d postgres
-envchain first,second -- python3 script.py
+envchain aws,cloudflare terraform plan
+envchain github gh pr list
+envchain staging,postgres -- psql -d app
 ```
 
 ```powershell
-$env:ENVCHAIN_DIR = 'C:\Users\Greg\secrets\shared'
-envchain pg_perso,pgadmin_perso psql -d postgres
-envchain myprofile pwsh -File .\script.ps1
-envchain myprofile powershell.exe -NoProfile -File .\script.ps1
-envchain myprofile pwsh -NoProfile -Command 'Get-ChildItem'
+envchain aws,cloudflare terraform plan
+envchain github pwsh -File .\release.ps1
+envchain github powershell.exe -NoProfile -File .\release.ps1
+envchain azure pwsh -NoProfile -Command 'Get-AzResourceGroup'
 ```
 
 Profiles load from left to right. The last value wins when several profiles
@@ -232,13 +248,13 @@ envchain receives them. See Microsoft's
 
 PowerShell aliases, functions and cmdlets run inside an explicitly launched
 PowerShell process, as shown above. For batch files, launch their
-interpreter explicitly, for example `envchain myprofile cmd.exe /c build.cmd`.
+interpreter explicitly, for example `envchain github cmd.exe /c build.cmd`.
 In that case, `cmd.exe` applies its own parsing rules.
 
 ### Update profiles
 
 ```text
-envchain --set myprofile API_TOKEN API_URL
+envchain --set cloudflare CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID
 ```
 
 Values are echoed when typed in a terminal, like envchain on macOS, so a
