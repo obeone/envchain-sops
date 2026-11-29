@@ -1,6 +1,7 @@
 """Portable integration tests with real SOPS and disposable GPG recipients."""
 
 import json
+from importlib import metadata
 import importlib.util
 import os
 from pathlib import Path
@@ -129,6 +130,14 @@ class EnvchainTests(unittest.TestCase):
         for args in ((), ("first",), ("first", "--"), ("--set", "first")):
             with self.subTest(args=args):
                 self.assertEqual(self.run_cli(*args).returncode, 64)
+
+    def test_version_flag_names_the_distribution(self):
+        """The version flag prints the distribution name and a version."""
+        result = self.run_cli("--version")
+        self.assertEqual(result.returncode, 0)
+        name, _, version = result.stdout.strip().partition(" ")
+        self.assertEqual(name, "envchain-sops")
+        self.assertTrue(version)
 
     def test_merges_profiles_left_to_right(self):
         """Later profiles override duplicates while retaining other names."""
@@ -372,6 +381,28 @@ class EnvchainTests(unittest.TestCase):
             self.assertEqual(profile.read_bytes(), original)
         finally:
             lock.unlink()
+
+
+class VersionTests(unittest.TestCase):
+    """Check where the reported version comes from."""
+
+    def setUp(self):
+        """Import a fresh module without running its command entry point."""
+        spec = importlib.util.spec_from_file_location("envchain_sops", SCRIPT)
+        self.module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.module)
+
+    def test_reports_the_installed_package_version(self):
+        """An installed package reports the version stored in its metadata."""
+        with mock.patch.object(metadata, "version", return_value="1.2.3") as lookup:
+            self.assertEqual(self.module.installed_version(), "1.2.3")
+        lookup.assert_called_once_with("envchain-sops")
+
+    def test_standalone_script_reports_an_unknown_version(self):
+        """A script copied without package metadata still answers."""
+        with mock.patch.object(metadata, "version",
+                               side_effect=metadata.PackageNotFoundError):
+            self.assertEqual(self.module.installed_version(), "0+unknown")
 
 
 class PlatformTests(unittest.TestCase):

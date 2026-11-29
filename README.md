@@ -1,6 +1,7 @@
 # envchain-sops
 
-![Version](https://img.shields.io/badge/version-1.1.0-blue)
+[![PyPI](https://img.shields.io/pypi/v/envchain-sops)](https://pypi.org/project/envchain-sops/)
+[![Tests](https://github.com/obeone/envchain-sops/actions/workflows/test.yml/badge.svg)](https://github.com/obeone/envchain-sops/actions/workflows/test.yml)
 ![Python](https://img.shields.io/badge/Python-3.10+-blue?logo=python&logoColor=white)
 ![SOPS](https://img.shields.io/badge/SOPS-3.11+-orange)
 ![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows-lightgrey)
@@ -102,7 +103,7 @@ machines where no such vault is open.
 ## ⚡ Quickstart
 
 ```bash
-uv tool install .
+uv tool install envchain-sops
 export ENVCHAIN_DIR="$HOME/secrets/shared"
 envchain --set myprofile API_TOKEN API_URL
 envchain myprofile env
@@ -121,38 +122,41 @@ Install SOPS using the
 
 ### Linux
 
-Install the source directory or the wheel with `uv tool`:
+Install the released package from PyPI with `uv tool`:
 
 ```bash
-uv tool install .
+uv tool install envchain-sops
 envchain --version
 ```
 
 Or with `pipx`:
 
 ```bash
-pipx install .
+pipx install envchain-sops
 envchain --version
 ```
+
+To install a checkout instead, replace `envchain-sops` with `.` in either
+command.
 
 Both install `envchain` in an isolated environment and expose it on `PATH`.
 
 For an existing script installation, `envchain_sops.py` is also a standalone
-executable script. It only imports the Python standard library.
+executable script. It only imports the Python standard library. Copied that
+way it carries no package metadata, so `--version` prints `0+unknown`.
 
 ### Windows
 
-Extract the source archive and open PowerShell in the extracted directory:
+Open PowerShell in the directory that will hold the virtual environment:
 
 ```powershell
 py -m venv .venv
-.\.venv\Scripts\python.exe -m pip install .
+.\.venv\Scripts\python.exe -m pip install envchain-sops
 $env:PATH = "$PWD\.venv\Scripts;$env:PATH"
 envchain --version
 ```
 
-Alternatively, install the supplied wheel with the virtual environment's
-Python executable. This tool has no Python runtime dependencies.
+This tool has no Python runtime dependencies.
 
 The `PATH` assignment above lasts for the current PowerShell session. To use
 the command in future sessions, add the virtual environment's `Scripts`
@@ -259,6 +263,19 @@ operating system releases their locks when the process exits or crashes.
 | `python -m unittest discover -s tests -k NAME` | Run the tests matching `NAME` |
 | `python envchain_sops.py --version` | Run from the source tree, no install |
 | `uv build` | Build the wheel and the source distribution |
+
+### Releases
+
+The version is the git tag, read at build time by `setuptools-scm`. Nothing
+in the source holds a number to bump. Publishing a GitHub release on a tag of
+the form `v1.2.3` builds version `1.2.3`, uploads it to PyPI through trusted
+publishing and attaches the wheel and the source distribution to the release.
+Builds between two tags get a development version on their own, such as
+`1.2.4.dev3`.
+
+```bash
+gh release create v1.2.3 --generate-notes
+```
 
 Integration tests require SOPS and GnuPG in `PATH`. They generate disposable
 recipients and never read personal profiles or use personal private keys.
