@@ -43,7 +43,8 @@ or formatter configured.
 
 ## Architecture
 
-Two flows share `main()`, and both speak to SOPS through `run_sops()`.
+Four flows share `main()`, and all speak to SOPS through `run_sops()`
+(listing profile names is the one path that never calls it).
 
 **Run flow** (`envchain PROFILE[,PROFILE...] [--] COMMAND`):
 `main` validates each profile name, then `execute` decrypts every profile
@@ -62,6 +63,16 @@ compares it with the expected mapping, re-checks that the destination did
 not change, fsyncs, and `os.replace`s it into place. Any failure leaves the
 original untouched.
 
+**Unset flow** (`envchain --unset PROFILE VARIABLE...`):
+`unset_variables` follows the set flow (lock, ciphertext copy, `sops unset`
+once per variable, `commit_staging`) and shares its verification and
+replacement step. Names the profile does not hold are ignored. A profile left
+with no variable is deleted rather than stored empty.
+
+**List flow** (`envchain --list [PROFILE]`): without a name, `list_profiles`
+reads the directory and never calls SOPS. With a name, `list_variables`
+decrypts the profile and prints its variable names only.
+
 **SOPS contract.** Profiles are dotenv on disk and JSON in memory:
 
 - `sops decrypt --input-type dotenv --output-type json PATH`
@@ -70,6 +81,8 @@ original untouched.
   match the real profile path
 - existing profile: copy the ciphertext to the staging file, then
   `sops set --value-stdin STAGING '["KEY"]'` once per variable
+- removal: copy the ciphertext to the staging file, then
+  `sops unset STAGING '["KEY"]'` once per variable
 
 ## Invariants worth knowing before editing
 
@@ -82,6 +95,11 @@ original untouched.
 - SOPS stderr is captured and dropped on purpose (it can contain secrets).
   Errors report the exit status only. Do not surface SOPS output to help
   debugging.
+- `--list PROFILE` prints variable names only. There is no `--show-value`,
+  redacted or not: adding one breaks the invariant above.
+- `--require-passphrase`, `--no-require-passphrase`, `-p` and `-P` are
+  accepted after `--set` and ignored with a notice on stderr. They exist only
+  so command lines written for the Keychain envchain keep working.
 - An existing profile is updated with `sops set`, never re-encrypted, so its
   recipients survive a change of `.sops.yaml` creation rules. Switching the
   update path to decrypt-then-encrypt silently changes recipients.

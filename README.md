@@ -206,7 +206,9 @@ consistently with the sensitivity of your environment variables.
 
 ```text
 envchain PROFILE[,PROFILE...] [--] COMMAND [ARGUMENT...]
-envchain --set [--noecho|-n] PROFILE VARIABLE [VARIABLE...]
+envchain (--set|-s) [--echo|-e] [--noecho|-n] PROFILE VARIABLE [VARIABLE...]
+envchain --unset PROFILE VARIABLE [VARIABLE...]
+envchain (--list|-l) [PROFILE]
 ```
 
 | Command | Effect |
@@ -215,6 +217,9 @@ envchain --set [--noecho|-n] PROFILE VARIABLE [VARIABLE...]
 | `envchain A,B -- COMMAND` | Stack profiles; `--` ends envchain's own options |
 | `envchain --set PROFILE VAR...` | Prompt for each value and update the profile |
 | `envchain --set --noecho PROFILE VAR` | Same, with hidden input (`-n` for short) |
+| `envchain --unset PROFILE VAR...` | Remove variables from the profile |
+| `envchain --list` | Print the profile names |
+| `envchain --list PROFILE` | Print the profile's variable names, never the values |
 | `envchain --version` | Print the version |
 | `envchain --help` | Print usage |
 
@@ -270,6 +275,33 @@ profile, stage ciphertext in the same directory, verify the decrypted result,
 flush the staging file and replace the destination atomically. Failed
 operations leave the existing profile unchanged. Lock files persist, but the
 operating system releases their locks when the process exits or crashes.
+
+### Remove variables and list profiles
+
+```text
+envchain --unset cloudflare CLOUDFLARE_ACCOUNT_ID
+envchain --list
+envchain --list cloudflare
+```
+
+`--unset` removes the named variables with the same lock, staging and
+verification as `--set`, and keeps the profile's recipients. Names the
+profile does not hold are ignored. Removing the last variable deletes the
+profile file.
+
+`--list` (or `-l`) prints one profile name per line: the regular
+`NAME.env` files of the profile directory. With a profile name it decrypts
+that profile and prints its variable names, one per line. Values are never
+printed: the `--show-value` option of other envchain versions is not
+available.
+
+### Options kept for compatibility
+
+Scripts written for the Keychain envchain keep working: `-s` stands for
+`--set`, and `--echo` (`-e`) asks for the echoed input that is already the
+default here. `--require-passphrase` (`-p`) and `--no-require-passphrase`
+(`-P`) configure Keychain access control, which SOPS profiles do not have;
+they are accepted after `--set`, reported on stderr and ignored.
 
 ### Development
 
