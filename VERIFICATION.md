@@ -51,12 +51,12 @@ and Ctrl+C behavior require validation on a Windows runner or Windows machine.
 - First release published through the release workflow, which had never run
   before this tag.
 
-## 1.3.0 (2026-11-29)
+## 2.0.0 (2026-11-29)
 
 - Without `ENVCHAIN_DIR`, profiles are now read from `$XDG_CONFIG_HOME/envchain`
   (`~/.config/envchain`) on Linux and `%APPDATA%\envchain` on Windows, no
-  longer from `~/secrets/shared`. 1.2.0 had been public for minutes, so this
-  ships as a minor version.
+  longer from `~/secrets/shared`. The default changes, hence the major
+  version.
 - Six unit tests cover the directory resolution on both platforms, with the
   Windows branch mocked. The integration test for the default directory runs
   natively on the Ubuntu and Windows runners.
