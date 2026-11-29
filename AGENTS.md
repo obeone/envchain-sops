@@ -29,7 +29,7 @@ disposable GPG home and never touch personal profiles or keys.
 python3 -m unittest discover -s tests -v                    # full suite
 python3 -m unittest discover -s tests -k test_nested        # tests matching a pattern
 python3 -m unittest tests.test_envchain.EnvchainTests.test_help_and_usage
-python3 envchain_sops.py --version                          # run without installing
+python3 envchain_sops.py --help                             # run without installing
 uv build                                                    # wheel and sdist
 ```
 
@@ -113,7 +113,24 @@ the symlink test are skipped on Windows, the PowerShell test everywhere else.
 
 ## Releasing
 
-The version lives in two places that must match: `VERSION` in
-`envchain_sops.py` and `version` in `pyproject.toml`. Each release appends a
-dated section to `VERIFICATION.md` stating what was run and, just as
-explicitly, what was not.
+The version is the git tag, read at build time by `setuptools-scm`
+(`[tool.setuptools_scm]` in `pyproject.toml`). No file holds a version
+number: do not add one back. `installed_version()` reads it from the package
+metadata at run time, lazily, because that import is too slow for the run
+flow; a standalone copy of the script reports `0+unknown`.
+
+A release is a published GitHub release on a tag of the form `v1.2.3`:
+
+```bash
+gh release create v1.2.3 --generate-notes
+```
+
+`.github/workflows/release.yml` then builds, refuses to continue if the
+built version is not the tag, publishes to PyPI by trusted publishing (the
+`pypi` environment, no stored token) and attaches the files to the release.
+A version published to PyPI can never be replaced, so the tag must be right
+the first time. Use SemVer: patch for fixes, minor for new behaviour that
+keeps the command line compatible, major otherwise.
+
+Each release appends a dated section to `VERIFICATION.md` stating what was
+run and, just as explicitly, what was not.
