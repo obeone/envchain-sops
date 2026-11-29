@@ -66,8 +66,10 @@ original untouched.
 **Unset flow** (`envchain --unset PROFILE VARIABLE...`):
 `unset_variables` follows the set flow (lock, ciphertext copy, `sops unset`
 once per variable, `commit_staging`) and shares its verification and
-replacement step. Names the profile does not hold are ignored. A profile left
-with no variable is deleted rather than stored empty.
+replacement step. Names the profile does not hold are ignored; on Windows
+`stored_names` matches them case-insensitively. A profile left with no
+variable is deleted rather than stored empty, after `require_unchanged` has
+confirmed it is still the ciphertext that was read.
 
 **List flow** (`envchain --list [PROFILE]`): without a name, `list_profiles`
 reads the directory and never calls SOPS. With a name, `list_variables`

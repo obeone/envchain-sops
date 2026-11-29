@@ -287,11 +287,13 @@ envchain --list cloudflare
 `--unset` removes the named variables with the same lock, staging and
 verification as `--set`, and keeps the profile's recipients. Names the
 profile does not hold are ignored. Removing the last variable deletes the
-profile file.
+profile file. On Windows a name matches whatever its case, so `TOKEN` removes
+a stored `Token`.
 
 `--list` (or `-l`) prints one profile name per line: the regular
 `NAME.env` files of the profile directory. With a profile name it decrypts
-that profile and prints its variable names, one per line. Values are never
+that profile and prints its variable names, one per line. A symlinked
+profile is refused, as it is left out of the plain `--list`. Values are never
 printed: the `--show-value` option of other envchain versions is not
 available.
 
