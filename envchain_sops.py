@@ -16,7 +16,7 @@ import tempfile
 import time
 import warnings
 
-VERSION = "1.1.0"
+DISTRIBUTION = "envchain-sops"
 WINDOWS = sys.platform == "win32"
 PROFILE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\Z")
 VARIABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
@@ -46,6 +46,28 @@ class EnvchainError(Exception):
         """Store the safe diagnostic separately from the exit status."""
         super().__init__(message)
         self.code = code
+
+
+def installed_version():
+    """Return the version recorded when the package was installed.
+
+    The version comes from the git tag at build time, so the source holds no
+    number to keep in step. The metadata import is deferred to this function
+    because it would otherwise slow down every wrapped command for a value
+    only ``--version`` prints.
+
+    Returns
+    -------
+    str
+        The installed distribution version, or ``0+unknown`` when the module
+        runs as a standalone script without package metadata.
+    """
+    from importlib import metadata
+
+    try:
+        return metadata.version(DISTRIBUTION)
+    except metadata.PackageNotFoundError:
+        return "0+unknown"
 
 
 def validate_profile(name):
@@ -274,7 +296,7 @@ def main(argv=None):
             print(USAGE, end="")
             return 0
         if arguments == ["--version"]:
-            print("envchain-sops " + VERSION)
+            print(DISTRIBUTION + " " + installed_version())
             return 0
         if arguments and arguments[0] == "--set":
             arguments.pop(0)
