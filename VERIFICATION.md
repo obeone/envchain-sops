@@ -31,3 +31,22 @@ and Ctrl+C behavior require validation on a Windows runner or Windows machine.
   with `--noecho` and `-n`.
 - Deployed to `~/.local/bin/envchain` on `claude`, previous version kept as
   `envchain.sops-1.0.0-20261129.bak`. Wheel, sdist and zip were not rebuilt.
+
+## 1.2.0 (2026-11-29)
+
+- The version now comes from the git tag through `setuptools-scm`; `--version`
+  reads the installed package metadata. A script copied without metadata
+  prints `0+unknown`.
+- First CI run on GitHub Actions: Ubuntu and Windows, Python 3.10 and 3.13,
+  all four jobs pass. On Windows 25 tests ran and 3 were skipped (the two
+  pseudo-terminal tests and the symlink test), so the native PowerShell test
+  of the installed launcher ran for the first time.
+- The Windows fixture needed a fix: the gpg shipped with Git for Windows reads
+  a drive-letter `GNUPGHOME` as a relative path. The tests now give it the
+  POSIX spelling. The tool itself was not changed for this.
+- macOS suite: 28 tests discovered, 27 passed, one skipped (native Windows and
+  PowerShell).
+- Windows console prompts, locking under contention, atomic replacement and
+  Ctrl+C behavior are still only covered by mocked tests or not at all.
+- First release published through the release workflow, which had never run
+  before this tag.
