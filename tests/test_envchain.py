@@ -29,20 +29,24 @@ class EnvchainTests(unittest.TestCase):
         cls.home.mkdir(mode=0o700)
         cls.profiles = cls.root / "profiles with spaces"
         cls.profiles.mkdir()
-        cls.env = dict(os.environ, GNUPGHOME=str(cls.home),
-                       ENVCHAIN_DIR=str(cls.profiles), SOPS_DISABLE_VERSION_CHECK="1")
-        for name in ("SOPS_CONFIG", "SOPS_GPG_EXEC", "SOPS_PGP_FP", "SOPS_AGE_RECIPIENTS"):
-            cls.env.pop(name, None)
         gpg = shutil.which("gpg")
         if not gpg or not shutil.which("sops"):
             raise RuntimeError("Integration tests require gpg and SOPS >= 3.11 in PATH")
         cls.gpg = gpg
+        cls.env = dict(os.environ, GNUPGHOME=cls.gnupg_home(gpg, cls.home),
+                       ENVCHAIN_DIR=str(cls.profiles), SOPS_DISABLE_VERSION_CHECK="1")
+        for name in ("SOPS_CONFIG", "SOPS_GPG_EXEC", "SOPS_PGP_FP", "SOPS_AGE_RECIPIENTS"):
+            cls.env.pop(name, None)
         result = subprocess.run(
             [gpg, "--batch", "--pinentry-mode", "loopback", "--passphrase", "",
              "--quick-generate-key", "Envchain Test <test@example.invalid>",
              "rsa2048", "encr", "0"], env=cls.env, capture_output=True, timeout=60)
         if result.returncode:
-            raise RuntimeError("Could not generate disposable test recipient")
+            # The key is disposable and has no passphrase, so gpg's own
+            # diagnostics are safe to show and are the only clue on a runner.
+            raise RuntimeError(
+                "Could not generate disposable test recipient with " + gpg + ": "
+                + result.stderr.decode(errors="replace").strip())
         listing = subprocess.check_output(
             [gpg, "--batch", "--with-colons", "--list-keys"], env=cls.env,
             stderr=subprocess.DEVNULL, text=True)
@@ -62,6 +66,34 @@ class EnvchainTests(unittest.TestCase):
             if encrypted.returncode:
                 raise RuntimeError("Could not encrypt disposable test profile")
             cls.seeds[name] = encrypted.stdout
+
+    @staticmethod
+    def gnupg_home(gpg, home):
+        """Return the GNUPGHOME spelling understood by the gpg in use.
+
+        The gpg shipped with Git for Windows is an MSYS program: it reads a
+        drive-letter path as relative to the current directory, so it can
+        neither create its keyring nor reach its agent. Such a build sits next
+        to ``cygpath``, which gives the POSIX spelling it expects. A native
+        GnuPG has no ``cygpath`` beside it and keeps the Windows path.
+
+        Parameters
+        ----------
+        gpg : str
+            Absolute path of the gpg executable found in ``PATH``.
+        home : pathlib.Path
+            Disposable GnuPG home directory.
+
+        Returns
+        -------
+        str
+            Value to export as ``GNUPGHOME``.
+        """
+        cygpath = Path(gpg).with_name("cygpath.exe")
+        if os.name == "nt" and cygpath.is_file():
+            return subprocess.check_output(
+                [str(cygpath), "-u", str(home)], text=True, timeout=10).strip()
+        return str(home)
 
     @classmethod
     def tearDownClass(cls):

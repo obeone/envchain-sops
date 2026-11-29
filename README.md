@@ -128,6 +128,15 @@ uv tool install .
 envchain --version
 ```
 
+Or with `pipx`:
+
+```bash
+pipx install .
+envchain --version
+```
+
+Both install `envchain` in an isolated environment and expose it on `PATH`.
+
 For an existing script installation, `envchain_sops.py` is also a standalone
 executable script. It only imports the Python standard library.
 
