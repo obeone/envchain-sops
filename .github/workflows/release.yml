@@ -18,7 +18,7 @@ jobs:
         with:
           # setuptools-scm needs the tags, which a shallow clone leaves out.
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
       - name: Build the wheel and the source distribution
