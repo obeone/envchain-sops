@@ -198,13 +198,16 @@ class EnvchainTests(unittest.TestCase):
         self.assertEqual(self.run_cli("first", "envchain-missing-executable").returncode, 127)
 
     def test_default_profile_directory(self):
-        """Profile lookup uses the platform home directory without ENVCHAIN_DIR."""
+        """Profile lookup uses the user configuration directory without ENVCHAIN_DIR."""
         home = self.root / "fake-home"
-        default = home / "secrets" / "shared"
+        roaming = home / "AppData" / "Roaming"
+        default = (roaming if os.name == "nt" else home / ".config") / "envchain"
         default.mkdir(parents=True, exist_ok=True)
         (default / "first.env").write_bytes(self.seeds["first"])
-        environment = dict(self.env, HOME=str(home), USERPROFILE=str(home))
+        environment = dict(self.env, HOME=str(home), USERPROFILE=str(home),
+                           APPDATA=str(roaming))
         environment.pop("ENVCHAIN_DIR")
+        environment.pop("XDG_CONFIG_HOME", None)
         result = self.run_cli("first", sys.executable, "-c", "pass", env=environment)
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -381,6 +384,73 @@ class EnvchainTests(unittest.TestCase):
             self.assertEqual(profile.read_bytes(), original)
         finally:
             lock.unlink()
+
+
+class ProfileDirectoryTests(unittest.TestCase):
+    """Check where profiles are looked up when nothing is on the command line."""
+
+    def setUp(self):
+        """Import a fresh module without running its command entry point."""
+        spec = importlib.util.spec_from_file_location("envchain_sops", SCRIPT)
+        self.module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.module)
+        self.home = Path(os.path.abspath(os.sep)) / "home" / "tester"
+
+    def resolve(self, windows, **environment):
+        """Resolve the profile directory for a platform and a bare environment.
+
+        Parameters
+        ----------
+        windows : bool
+            Whether to resolve as the Windows branch.
+        **environment : str
+            The only environment variables the resolution may see.
+
+        Returns
+        -------
+        pathlib.Path
+            The directory the module would use.
+        """
+        with (mock.patch.object(self.module, "WINDOWS", windows),
+              mock.patch.dict(os.environ, environment, clear=True),
+              mock.patch.object(self.module.Path, "home", return_value=self.home)):
+            return self.module.profile_directory()
+
+    def test_posix_defaults_to_the_home_config_directory(self):
+        """Without any variable, profiles live under ~/.config/envchain."""
+        self.assertEqual(self.resolve(False), self.home / ".config" / "envchain")
+
+    def test_posix_honours_xdg_config_home(self):
+        """An absolute XDG_CONFIG_HOME moves the default directory."""
+        base = os.path.abspath(os.path.join(os.sep, "xdg", "config"))
+        self.assertEqual(self.resolve(False, XDG_CONFIG_HOME=base),
+                         Path(base) / "envchain")
+
+    def test_posix_ignores_a_relative_xdg_config_home(self):
+        """A relative XDG_CONFIG_HOME is invalid and falls back to ~/.config."""
+        self.assertEqual(self.resolve(False, XDG_CONFIG_HOME="relative/config"),
+                         self.home / ".config" / "envchain")
+
+    def test_windows_uses_the_roaming_application_data(self):
+        """Windows profiles live under %APPDATA%, not under an XDG path."""
+        roaming = os.path.abspath(os.path.join(os.sep, "roaming"))
+        self.assertEqual(self.resolve(True, APPDATA=roaming, XDG_CONFIG_HOME=roaming + "x"),
+                         Path(roaming) / "envchain")
+
+    def test_windows_without_appdata_falls_back_to_the_profile(self):
+        """A missing APPDATA still resolves inside the user profile."""
+        self.assertEqual(self.resolve(True),
+                         self.home / "AppData" / "Roaming" / "envchain")
+
+    def test_envchain_dir_overrides_every_default(self):
+        """ENVCHAIN_DIR wins over XDG_CONFIG_HOME and APPDATA on both platforms."""
+        chosen = os.path.abspath(os.path.join(os.sep, "chosen"))
+        for windows in (False, True):
+            with self.subTest(windows=windows):
+                self.assertEqual(
+                    self.resolve(windows, ENVCHAIN_DIR=chosen, APPDATA=chosen + "a",
+                                 XDG_CONFIG_HOME=chosen + "x"),
+                    Path(chosen))
 
 
 class VersionTests(unittest.TestCase):

@@ -26,16 +26,17 @@ DEVICES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {
 USAGE = """Usage: envchain PROFILE[,PROFILE...] [--] COMMAND [ARGUMENT...]
        envchain --set [--noecho|-n] PROFILE VARIABLE [VARIABLE...]
 
-Load SOPS-encrypted ~/secrets/shared/PROFILE.env files into COMMAND.
+Load SOPS-encrypted PROFILE.env files into COMMAND.
 Profiles load left to right; later profiles override earlier variables.
-Set ENVCHAIN_DIR to select a different directory of encrypted profiles.
+Profiles live in ~/.config/envchain (XDG_CONFIG_HOME is honoured), or in
+%APPDATA%\\envchain on Windows. Set ENVCHAIN_DIR to use another directory.
 --set prompts for each value and updates only the named variables.
 Typed values are echoed so pasted input can be checked; --noecho hides them.
 Requires Python >= 3.10 and SOPS >= 3.11 in PATH.
 
 Examples:
-  envchain pg_perso,pgadmin_perso psql -d postgres
-  envchain myprofile pwsh -File script.ps1
+  envchain aws,cloudflare terraform plan
+  envchain github pwsh -File release.ps1
 """
 
 
@@ -86,9 +87,28 @@ def validate_variable(name):
 
 
 def profile_directory():
-    """Resolve the override or the current platform's user home directory."""
+    """Resolve the directory that holds the encrypted profiles.
+
+    ``ENVCHAIN_DIR`` wins when set. Otherwise profiles live in the user's
+    configuration directory: ``$XDG_CONFIG_HOME/envchain`` on POSIX, falling
+    back to ``~/.config/envchain``, and ``%APPDATA%\\envchain`` on Windows.
+
+    Returns
+    -------
+    pathlib.Path
+        Absolute path of the profile directory, which may not exist yet.
+    """
     override = os.environ.get("ENVCHAIN_DIR")
-    return Path(override).absolute() if override else Path.home() / "secrets" / "shared"
+    if override:
+        return Path(override).absolute()
+    if WINDOWS:
+        roaming = os.environ.get("APPDATA")
+        base = Path(roaming) if roaming else Path.home() / "AppData" / "Roaming"
+    else:
+        configured = os.environ.get("XDG_CONFIG_HOME", "")
+        # The XDG specification tells applications to ignore a relative path.
+        base = Path(configured) if os.path.isabs(configured) else Path.home() / ".config"
+    return base / "envchain"
 
 
 def sops_executable():
