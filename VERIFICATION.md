@@ -38,7 +38,7 @@ and Ctrl+C behavior require validation on a Windows runner or Windows machine.
   reads the installed package metadata. A script copied without metadata
   prints `0+unknown`.
 - First CI run on GitHub Actions: Ubuntu and Windows, Python 3.10 and 3.13,
-  all four jobs pass. On Windows 25 tests ran and 3 were skipped (the two
+  all four jobs pass. On Windows 28 tests ran and 3 were skipped (the two
   pseudo-terminal tests and the symlink test), so the native PowerShell test
   of the installed launcher ran for the first time.
 - The Windows fixture needed a fix: the gpg shipped with Git for Windows reads
