@@ -18,24 +18,16 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      # The gpg already in PATH on the runner is the MSYS build shipped with
-      # Git. It reads a Windows GNUPGHOME as a relative POSIX path, so it can
-      # neither create a keyring nor reach its agent. Use a native build.
-      - name: Install native Windows GnuPG
+      - name: Locate Windows GnuPG
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $directory = 'C:\Program Files (x86)\GnuPG\bin'
-          if (-not (Test-Path (Join-Path $directory 'gpg.exe'))) {
-            choco install gnupg --yes --no-progress
-            if ($LASTEXITCODE -ne 0) { throw 'Could not install GnuPG' }
+          if (-not (Get-Command gpg -ErrorAction SilentlyContinue)) {
+            $candidates = @('C:\Program Files\Git\usr\bin', 'C:\Program Files (x86)\GnuPG\bin')
+            $directory = $candidates | Where-Object { Test-Path (Join-Path $_ 'gpg.exe') } | Select-Object -First 1
+            if (-not $directory) { throw 'GnuPG is required for integration tests' }
+            Add-Content -Path $env:GITHUB_PATH -Value $directory
           }
-          if (-not (Test-Path (Join-Path $directory 'gpg.exe'))) {
-            throw "GnuPG was not installed in $directory"
-          }
-          Add-Content -Path $env:GITHUB_PATH -Value $directory
-      - name: Show the GnuPG in use
-        run: gpg --version
       - name: Install SOPS from an upstream release
         shell: python {0}
         run: |
