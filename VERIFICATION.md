@@ -64,3 +64,28 @@ and Ctrl+C behavior require validation on a Windows runner or Windows machine.
   PowerShell). The CI matrix passed on the pull request.
 - No profile was migrated: an existing `~/secrets/shared` needs `ENVCHAIN_DIR`
   or a move.
+
+## 2.1.0 (2026-12-01)
+
+- `--unset PROFILE VARIABLE...` removes variables, `--list` prints profile
+  names and `--list PROFILE` the variable names of one profile, never values.
+  `-s`, `--echo`/`-e` and the Keychain envchain passphrase flags are accepted
+  after `--set`, the latter ignored with a notice. Existing command lines keep
+  working, hence the minor version.
+- Sixteen tests were added: the option aliases, both forms of `--list`,
+  `--unset` keeping the other variables and the recipients, deleting a profile
+  left empty, leaving profiles untouched on failure, refusing symlinked
+  profiles, and keeping a profile that was replaced before its deletion.
+- macOS suite: 50 tests discovered, 49 passed, one skipped (native Windows and
+  PowerShell).
+- CI matrix on `20ca596`, the last commit to change code: Ubuntu and Windows, Python 3.10 and 3.13,
+  all four jobs pass. Ubuntu ran 50 tests with one skipped. Windows ran 50
+  with six skipped: the two pseudo-terminal tests and the four symlink tests.
+  The Ubuntu 3.10 job first failed while downloading SOPS (HTTP 403, rate
+  limit) and passed when rerun.
+- The case-insensitive name matching of `--unset` on Windows is covered by a
+  mocked unit test only. `--list` and `--unset` ran on the Windows runners
+  through the end-to-end tests, but their symlink refusals did not, and
+  deleting a profile under contention there was not exercised.
+- Nothing was installed or deployed from this version: no profile on a real
+  machine was listed or modified with it.
