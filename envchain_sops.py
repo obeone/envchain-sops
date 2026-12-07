@@ -27,6 +27,7 @@ USAGE = """Usage: envchain PROFILE[,PROFILE...] [--] COMMAND [ARGUMENT...]
        envchain (--set|-s) [--echo|-e] [--noecho|-n] PROFILE VARIABLE [VARIABLE...]
        envchain --unset PROFILE VARIABLE [VARIABLE...]
        envchain (--list|-l) [PROFILE]
+       envchain --completion (bash|zsh)
 
 Load SOPS-encrypted PROFILE.env files into COMMAND.
 Profiles load left to right; later profiles override earlier variables.
@@ -36,6 +37,7 @@ Profiles live in ~/.config/envchain (XDG_CONFIG_HOME is honoured), or in
 Typed values are echoed so pasted input can be checked; --noecho hides them.
 --unset removes the named variables; a profile left empty is deleted.
 --list prints the profile names, or the variable names of PROFILE.
+--completion prints a completion script to evaluate at shell startup.
 --require-passphrase (-p) and --no-require-passphrase (-P) are accepted after
 --set for compatibility with the Keychain envchain and have no effect.
 Requires Python >= 3.10 and SOPS >= 3.11 in PATH.
@@ -44,6 +46,163 @@ Examples:
   envchain aws,cloudflare terraform plan
   envchain github pwsh -File release.ps1
 """
+# Both scripts call envchain back for names, with --list and the undocumented
+# --complete-variables. Neither decrypts, so TAB never asks for a PIN.
+BASH_COMPLETION = r"""# bash completion for envchain
+# Load it from ~/.bashrc with: eval "$(envchain --completion bash)"
+
+# Add the names printed by an envchain query: PREFIX WORD QUERY...
+# A read loop takes them literally, where compgen -W would expand them.
+_envchain_names() {
+    local prefix=$1 word=$2 name
+    shift 2
+    while IFS= read -r name; do
+        name=${name%$'\r'}
+        [[ $name == "$word"* ]] && COMPREPLY+=("$prefix$name")
+    done < <(command envchain "$@" 2>/dev/null </dev/null)
+}
+
+# Complete the wrapped command, whose name is the word at INDEX.
+_envchain_command() {
+    local index=$1 cur=${COMP_WORDS[COMP_CWORD]} name
+    # bash-completion, when loaded, completes any command and its arguments.
+    if declare -F _comp_command_offset >/dev/null; then
+        _comp_command_offset "$index"
+    elif declare -F _command_offset >/dev/null; then
+        _command_offset "$index"
+    else
+        if (( COMP_CWORD == index )); then
+            while IFS= read -r name; do
+                COMPREPLY+=("$name")
+            done < <(compgen -c -- "$cur" | sort -u)
+        fi
+        # Without a match, readline completes file names. bash 3.2 lacks compopt.
+        compopt -o bashdefault -o default 2>/dev/null
+    fi
+}
+
+# Dispatch on the first word, which selects the envchain mode.
+_envchain() {
+    local cur=${COMP_WORDS[COMP_CWORD]} mode=${COMP_WORDS[1]} index=2 prefix=
+    COMPREPLY=()
+    if (( COMP_CWORD == 1 )); then
+        if [[ $cur == -* ]]; then
+            COMPREPLY=($(compgen -W '--set --unset --list --completion --help --version' -- "$cur"))
+        else
+            # Complete the last element of a comma-separated list.
+            [[ $cur == *,* ]] && prefix=${cur%,*},
+            _envchain_names "$prefix" "${cur##*,}" --list
+        fi
+        return
+    fi
+    case $mode in
+        --set|-s|--unset)
+            if [[ $mode != --unset ]]; then
+                while (( index < COMP_CWORD )) && [[ ${COMP_WORDS[index]} == -* ]]; do
+                    index=$((index + 1))
+                done
+            fi
+            if (( COMP_CWORD > index )); then
+                _envchain_names '' "$cur" --complete-variables "${COMP_WORDS[index]}"
+            elif [[ $cur != -* ]]; then
+                _envchain_names '' "$cur" --list
+            elif [[ $mode != --unset ]]; then
+                COMPREPLY=($(compgen -W '--echo --noecho' -- "$cur"))
+            fi
+            ;;
+        --list|-l)
+            (( COMP_CWORD == 2 )) && _envchain_names '' "$cur" --list
+            ;;
+        --completion)
+            (( COMP_CWORD == 2 )) && COMPREPLY=($(compgen -W 'bash zsh' -- "$cur"))
+            ;;
+        -*) ;;
+        *)
+            (( COMP_CWORD > 2 )) && [[ ${COMP_WORDS[2]} == -- ]] && index=3
+            _envchain_command "$index"
+            ;;
+    esac
+}
+
+complete -F _envchain envchain
+"""
+ZSH_COMPLETION = r"""#compdef envchain
+# zsh completion for envchain
+# Load it from ~/.zshrc, after compinit, with: eval "$(envchain --completion zsh)"
+# or save it as a file named _envchain in a directory of $fpath.
+
+# Offer the names printed by an envchain query: TAG DESCRIPTION QUERY...
+_envchain_names() {
+    local tag=$1 description=$2 expl
+    local -a names
+    shift 2
+    names=(${(f)"$(command envchain "$@" 2>/dev/null </dev/null)"})
+    _wanted $tag expl $description compadd -a names
+}
+
+# Dispatch on the first word, which selects the envchain mode.
+_envchain() {
+    local mode=$words[2] index=3 expl
+    local -a choices
+    if (( CURRENT == 2 )); then
+        if [[ $PREFIX == -* ]]; then
+            choices=(
+                '--set:prompt for variables and store them'
+                '--unset:remove variables from a profile'
+                '--list:print profile or variable names'
+                '--completion:print a shell completion script'
+                '--help:print usage'
+                '--version:print the version'
+            )
+            _describe -o option choices
+        else
+            # Complete the last element of a comma-separated list.
+            compset -P '*,'
+            _envchain_names profiles profile --list
+        fi
+        return
+    fi
+    case $mode in
+        (--set|-s|--unset)
+            if [[ $mode != --unset ]]; then
+                while (( index < CURRENT )) && [[ $words[index] == -* ]]; do
+                    (( index += 1 ))
+                done
+            fi
+            if (( CURRENT > index )); then
+                _envchain_names variables variable --complete-variables "$words[index]"
+            elif [[ $PREFIX != -* ]]; then
+                _envchain_names profiles profile --list
+            elif [[ $mode != --unset ]]; then
+                choices=('--echo:show typed values' '--noecho:hide typed values')
+                _describe -o option choices
+            fi
+            ;;
+        (--list|-l)
+            (( CURRENT == 3 )) && _envchain_names profiles profile --list
+            ;;
+        (--completion)
+            (( CURRENT == 3 )) && _wanted shells expl shell compadd bash zsh
+            ;;
+        (-*) ;;
+        (*)
+            # Drop envchain's own words, then complete the wrapped command.
+            (( CURRENT > 3 )) && [[ $words[3] == -- ]] && index=4
+            shift $(( index - 1 )) words
+            (( CURRENT -= index - 1 ))
+            _normal
+            ;;
+    esac
+}
+
+# Autoloaded from $fpath, this file is the body of _envchain: run it at once.
+if [[ $funcstack[1] == _envchain ]]; then
+    _envchain "$@"
+else
+    compdef _envchain envchain
+fi
+"""
+COMPLETIONS = {"bash": BASH_COMPLETION, "zsh": ZSH_COMPLETION}
 
 
 class EnvchainError(Exception):
@@ -510,6 +669,73 @@ def list_variables(profile, directory, executable):
     return list(decrypt(executable, path))
 
 
+def readable_names(profile, directory):
+    """Return the variable names a profile shows without being decrypted.
+
+    SOPS leaves dotenv names in clear. Shell completion reads them there
+    because decrypting on TAB could raise a PIN prompt or ask for a token
+    touch. The names are not authenticated, so they are only fit to be
+    suggested: every other flow goes through ``decrypt``.
+
+    Parameters
+    ----------
+    profile : str
+        Validated profile name.
+    directory : pathlib.Path
+        Profile directory.
+
+    Returns
+    -------
+    list of str
+        Valid variable names in file order, without the SOPS metadata. Empty
+        when the profile does not exist.
+
+    Raises
+    ------
+    EnvchainError
+        If the profile is not a regular file.
+    """
+    path = directory / (profile + ".env")
+    require_regular(path)
+    try:
+        lines = path.read_bytes().decode("utf-8", "replace").splitlines()
+    except FileNotFoundError:
+        return []
+    names = []
+    for line in lines:
+        name, separator, _ = line.partition("=")
+        if not separator:
+            continue
+        try:
+            names.append(validate_variable(name))
+        except EnvchainError:
+            continue
+    return names
+
+
+def completion_script(shell):
+    """Return the completion script of a shell.
+
+    Parameters
+    ----------
+    shell : str
+        Shell name, ``bash`` or ``zsh``.
+
+    Returns
+    -------
+    str
+        Source to evaluate in that shell.
+
+    Raises
+    ------
+    EnvchainError
+        If the shell is not supported.
+    """
+    if shell not in COMPLETIONS:
+        raise EnvchainError("unsupported shell; use " + " or ".join(COMPLETIONS), 64)
+    return COMPLETIONS[shell]
+
+
 def main(argv=None):
     """Parse the shared CLI contract and emit only value-free wrapper errors."""
     arguments = list(sys.argv[1:] if argv is None else argv)
@@ -562,6 +788,18 @@ def main(argv=None):
                 names = list_profiles(profile_directory())
             for name in names:
                 print(name)
+            return 0
+        if arguments and arguments[0] in ("--completion", "--complete-variables"):
+            if len(arguments) != 2:
+                raise EnvchainError(USAGE.rstrip(), 64)
+            if arguments[0] == "--completion":
+                script = completion_script(arguments[1])
+                # POSIX shells on Windows cannot evaluate CRLF line endings.
+                sys.stdout.reconfigure(newline="\n")
+                print(script, end="")
+            else:
+                for name in readable_names(validate_profile(arguments[1]), profile_directory()):
+                    print(name)
             return 0
         if len(arguments) < 2:
             raise EnvchainError(USAGE.rstrip(), 64)

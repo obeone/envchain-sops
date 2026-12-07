@@ -139,6 +139,35 @@ class EnvchainTests(unittest.TestCase):
         self.assertEqual(name, "envchain-sops")
         self.assertTrue(version)
 
+    def test_completion_prints_a_script_any_shell_can_evaluate(self):
+        """Each script names its shell and keeps LF line endings, even on Windows."""
+        for shell, marker in (("bash", b"complete -F _envchain envchain"),
+                              ("zsh", b"#compdef envchain")):
+            with self.subTest(shell=shell):
+                script = subprocess.check_output(
+                    [sys.executable, str(SCRIPT), "--completion", shell],
+                    env=self.env, timeout=30)
+                self.assertIn(marker, script)
+                self.assertNotIn(b"\r\n", script)
+
+    def test_completion_usage_errors(self):
+        """A missing, unknown or surplus argument prints no script."""
+        for args in (("--completion",), ("--completion", "fish"), ("--completion", "bash", "zsh"),
+                     ("--complete-variables",), ("--complete-variables", "../first")):
+            with self.subTest(args=args):
+                result = self.run_cli(*args)
+                self.assertEqual(result.returncode, 64)
+                self.assertEqual(result.stdout, "")
+
+    def test_completed_variables_are_read_without_decrypting(self):
+        """Names come from the ciphertext alone: neither SOPS nor the key is needed."""
+        env = dict(self.env, PATH="", GNUPGHOME=str(self.root / "no-keys"))
+        result = self.run_cli("--complete-variables", "first", env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sorted(result.stdout.splitlines()), ["FIRST_ONLY", "MARKER"])
+        missing = self.run_cli("--complete-variables", "missing", env=env)
+        self.assertEqual((missing.returncode, missing.stdout), (0, ""))
+
     def test_merges_profiles_left_to_right(self):
         """Later profiles override duplicates while retaining other names."""
         self.assert_child("first,second", 'import os; assert os.environ["MARKER"] == "second"; '
