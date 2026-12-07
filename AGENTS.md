@@ -43,8 +43,8 @@ or formatter configured.
 
 ## Architecture
 
-Four flows share `main()`, and all speak to SOPS through `run_sops()`
-(listing profile names is the one path that never calls it).
+Five flows share `main()`, and all speak to SOPS through `run_sops()`
+(listing profile names and shell completion never call it).
 
 **Run flow** (`envchain PROFILE[,PROFILE...] [--] COMMAND`):
 `main` validates each profile name, then `execute` decrypts every profile
@@ -75,6 +75,13 @@ confirmed it is still the ciphertext that was read.
 reads the directory and never calls SOPS. With a name, `list_variables`
 decrypts the profile and prints its variable names only.
 
+**Completion flow** (`envchain --completion (bash|zsh)`): `completion_script`
+returns `BASH_COMPLETION` or `ZSH_COMPLETION`, kept in the module so a
+standalone copy has them. The scripts call back `envchain --list` and the
+undocumented `envchain --complete-variables PROFILE`, where `readable_names`
+reads the names SOPS leaves in clear. A new option must be added to both
+scripts.
+
 **SOPS contract.** Profiles are dotenv on disk and JSON in memory:
 
 - `sops decrypt --input-type dotenv --output-type json PATH`
@@ -99,6 +106,8 @@ decrypts the profile and prints its variable names only.
   debugging.
 - `--list PROFILE` prints variable names only. There is no `--show-value`,
   redacted or not: adding one breaks the invariant above.
+- Completion never decrypts: TAB must not raise a PIN prompt. The names it
+  reads are not authenticated, so only suggestions may use `readable_names`.
 - `--require-passphrase`, `--no-require-passphrase`, `-p` and `-P` are
   accepted after `--set` and ignored with a notice on stderr. They exist only
   so command lines written for the Keychain envchain keep working.
@@ -134,6 +143,11 @@ Windows branches on any host.
 Terminal prompt behaviour (echo by default, hidden with `--noecho`/`-n`) is
 tested through a real pseudo-terminal in `run_terminal_set`; those tests and
 the symlink test are skipped on Windows, the PowerShell test everywhere else.
+
+`tests/test_completion.py` presses TAB in interactive bash and zsh sessions
+through a pseudo-terminal, with placeholder profiles and a `sops` that must
+not run. It needs neither GnuPG nor SOPS, and is skipped on Windows and for
+any shell that is not installed.
 
 ## Releasing
 

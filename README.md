@@ -209,6 +209,7 @@ envchain PROFILE[,PROFILE...] [--] COMMAND [ARGUMENT...]
 envchain (--set|-s) [--echo|-e] [--noecho|-n] PROFILE VARIABLE [VARIABLE...]
 envchain --unset PROFILE VARIABLE [VARIABLE...]
 envchain (--list|-l) [PROFILE]
+envchain --completion (bash|zsh)
 ```
 
 | Command | Effect |
@@ -220,6 +221,7 @@ envchain (--list|-l) [PROFILE]
 | `envchain --unset PROFILE VAR...` | Remove variables from the profile |
 | `envchain --list` | Print the profile names |
 | `envchain --list PROFILE` | Print the profile's variable names, never the values |
+| `envchain --completion SHELL` | Print the completion script for `bash` or `zsh` |
 | `envchain --version` | Print the version |
 | `envchain --help` | Print usage |
 
@@ -296,6 +298,28 @@ that profile and prints its variable names, one per line. A symlinked
 profile is refused, as it is left out of the plain `--list`. Values are never
 printed: the `--show-value` option of other envchain versions is not
 available.
+
+### Shell completion
+
+Add one line to your shell's startup file. In `~/.bashrc`:
+
+```bash
+eval "$(envchain --completion bash)"
+```
+
+In `~/.zshrc`, after `compinit`:
+
+```zsh
+eval "$(envchain --completion zsh)"
+```
+
+TAB then completes options, profile names (each element of `first,second`),
+the variable names of `--set` and `--unset`, and the command to run. With the
+`bash-completion` package loaded, or in zsh, the arguments of that command
+are completed too.
+
+Completion never decrypts anything, so TAB cannot trigger a PIN prompt:
+SOPS leaves variable names readable in the encrypted file.
 
 ### Options kept for compatibility
 
