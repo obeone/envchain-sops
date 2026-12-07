@@ -57,6 +57,9 @@ jobs:
           destination.chmod(0o755)
           with open(os.environ['GITHUB_PATH'], 'a', encoding='utf-8') as path:
               path.write(str(directory) + '\n')
+      - name: Install zsh for the completion tests
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y zsh
       - name: Install envchain
         run: python -m pip install .
       - name: Run integration and platform tests
