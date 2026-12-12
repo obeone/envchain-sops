@@ -147,7 +147,9 @@ the symlink test are skipped on Windows, the PowerShell test everywhere else.
 `tests/test_completion.py` presses TAB in interactive bash and zsh sessions
 through a pseudo-terminal, with placeholder profiles and a `sops` that must
 not run. It needs neither GnuPG nor SOPS, and is skipped on Windows and for
-any shell that is not installed.
+any shell that is not installed. It installs the scripts the way the README
+recommends (zsh `$fpath`, bash-completion user directory); the README never
+recommends `eval` in a startup file.
 
 ## Releasing
 

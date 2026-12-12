@@ -37,7 +37,7 @@ Profiles live in ~/.config/envchain (XDG_CONFIG_HOME is honoured), or in
 Typed values are echoed so pasted input can be checked; --noecho hides them.
 --unset removes the named variables; a profile left empty is deleted.
 --list prints the profile names, or the variable names of PROFILE.
---completion prints a completion script to evaluate at shell startup.
+--completion prints a completion script to save where the shell loads them.
 --require-passphrase (-p) and --no-require-passphrase (-P) are accepted after
 --set for compatibility with the Keychain envchain and have no effect.
 Requires Python >= 3.10 and SOPS >= 3.11 in PATH.
@@ -49,7 +49,9 @@ Examples:
 # Both scripts call envchain back for names, with --list and the undocumented
 # --complete-variables. Neither decrypts, so TAB never asks for a PIN.
 BASH_COMPLETION = r"""# bash completion for envchain
-# Load it from ~/.bashrc with: eval "$(envchain --completion bash)"
+# Save it where bash-completion 2 loads it on the first TAB:
+#   dir=${BASH_COMPLETION_USER_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/bash-completion}/completions
+#   mkdir -p "$dir" && envchain --completion bash > "$dir/envchain"
 
 # Add the names printed by an envchain query: PREFIX WORD QUERY...
 # A read loop takes them literally, where compgen -W would expand them.
@@ -128,8 +130,9 @@ complete -F _envchain envchain
 """
 ZSH_COMPLETION = r"""#compdef envchain
 # zsh completion for envchain
-# Load it from ~/.zshrc, after compinit, with: eval "$(envchain --completion zsh)"
-# or save it as a file named _envchain in a directory of $fpath.
+# Save it as _envchain in a directory that ~/.zshrc adds to $fpath before
+# compinit runs, for example:
+#   mkdir -p ~/.zfunc && envchain --completion zsh > ~/.zfunc/_envchain
 
 # Offer the names printed by an envchain query: TAG DESCRIPTION QUERY...
 _envchain_names() {

@@ -301,17 +301,40 @@ available.
 
 ### Shell completion
 
-Add one line to your shell's startup file. In `~/.bashrc`:
+`envchain --completion SHELL` prints the script. Save it once where your
+shell looks for completions, rather than running envchain at every shell
+start.
 
-```bash
-eval "$(envchain --completion bash)"
-```
-
-In `~/.zshrc`, after `compinit`:
+For zsh, write it as `_envchain` in a directory of `$fpath`:
 
 ```zsh
-eval "$(envchain --completion zsh)"
+mkdir -p ~/.zfunc
+envchain --completion zsh > ~/.zfunc/_envchain
 ```
+
+and add that directory in `~/.zshrc`, before `compinit` runs (with Oh My Zsh,
+before `oh-my-zsh.sh` is sourced):
+
+```zsh
+fpath=(~/.zfunc $fpath)
+```
+
+For bash, the [bash-completion](https://github.com/scop/bash-completion)
+package (version 2, installed by default on most Linux distributions) loads
+the script from its user directory the first time you press TAB after
+`envchain`:
+
+```bash
+dir="${BASH_COMPLETION_USER_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/bash-completion}/completions"
+mkdir -p "$dir"
+envchain --completion bash > "$dir/envchain"
+```
+
+Without bash-completion, save the script anywhere and `source` that file
+from `~/.bashrc`.
+
+The script is a plain file and does not follow upgrades: write it again after
+updating envchain-sops, so it knows any new option.
 
 TAB then completes options, profile names (each element of `first,second`),
 the variable names of `--set` and `--unset`, and the command to run. With the
