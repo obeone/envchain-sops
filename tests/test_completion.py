@@ -13,6 +13,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "envchain_sops.py"
+# Where bash-completion 2 installs its loader on Debian and Ubuntu.
+BASH_COMPLETION = Path("/usr/share/bash-completion/bash_completion")
 # Shadows the command in the interactive shell, so that accepting a completed
 # line prints its words. The completion itself runs "command envchain".
 REPORTER = "envchain() { printf GOT; printf '<%s>' \"$@\"; echo; }\n"
@@ -147,6 +149,21 @@ class CompletionTests(unittest.TestCase):
             # bash 3.2 has no compopt to ask for file names.
             cases += (("alpha cat exam", ["alpha", "cat", "example.txt"]),)
         self.check(["bash", "--noprofile", "--rcfile", str(startup), "-i"], cases)
+
+    @unittest.skipUnless(shutil.which("bash") and BASH_COMPLETION.is_file(),
+                         "bash-completion 2 is not installed")
+    def test_bash_completion_loads_the_saved_script_on_demand(self):
+        """Saved in the bash-completion user directory, the script works from the first TAB."""
+        directory = self.root / ".local" / "share" / "bash-completion" / "completions"
+        directory.mkdir(parents=True)
+        (directory / "envchain").write_bytes(subprocess.check_output(
+            [sys.executable, str(SCRIPT), "--completion", "bash"], timeout=30))
+        for name in ("BASH_COMPLETION_USER_DIR", "XDG_DATA_HOME"):
+            self.env.pop(name, None)
+        startup = self.root / "bashrc"
+        startup.write_text("PS1='READY> '\n. %s\n" % shlex.quote(str(BASH_COMPLETION))
+                           + REPORTER, encoding="utf-8")
+        self.check(["bash", "--noprofile", "--rcfile", str(startup), "-i"], CASES[:2])
 
     @unittest.skipUnless(shutil.which("zsh"), "zsh is not installed")
     def test_zsh_completes_every_mode(self):
