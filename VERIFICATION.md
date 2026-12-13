@@ -89,3 +89,36 @@ and Ctrl+C behavior require validation on a Windows runner or Windows machine.
   deleting a profile under contention there was not exercised.
 - Nothing was installed or deployed from this version: no profile on a real
   machine was listed or modified with it.
+
+## 2.2.0 (2026-12-13)
+
+- `--completion bash` and `--completion zsh` print a completion script to
+  save where the shell loads it: a file in `$fpath` for zsh, the
+  bash-completion user directory for bash. TAB completes the options, profile
+  names (also after a comma), variable names after `--set` and `--unset`, and
+  the wrapped command. Existing command lines keep working, hence the minor
+  version.
+- Completion never decrypts. Variable names come from the profile ciphertext,
+  where SOPS leaves them in clear without authenticating them, so they are
+  only offered as suggestions.
+- `tests/test_completion.py` presses TAB in interactive bash and zsh through a
+  pseudo-terminal, with a `sops` stub whose use fails the test. It covers 17
+  shared cases, zsh loading the script from `$fpath` and bash-completion
+  loading it on the first TAB. Three tests in `tests/test_envchain.py` cover
+  the printed script, usage errors and names read without decrypting.
+  Breaking comma handling, the no-decrypt rule, `--` handling or the `$fpath`
+  autoload each made the suite fail.
+- macOS suite: 57 tests discovered, 55 passed, two skipped (native Windows and
+  PowerShell, and the bash-completion loader, absent on macOS). Completion was
+  also tried by hand with the system bash 3.2 and Homebrew bash 5, and in
+  containers on Debian 12 (bash-completion 2.11), Debian 13 (2.16) and
+  Ubuntu 24.04, with and without bash-completion loaded.
+- CI matrix on `62409de`, the last commit to change code: Ubuntu and Windows,
+  Python 3.10 and 3.13, all four jobs pass. Ubuntu ran 57 tests with one
+  skipped, so the completion tests ran there. Windows ran 57 with ten skipped,
+  the completion tests among them; the check that the script is printed with
+  LF line endings ran and passed. An earlier push failed on Windows 3.13 while
+  downloading SOPS (HTTP 403, rate limit).
+- Completion was not tried in a POSIX shell on Windows (Git Bash, MSYS2), where
+  only the LF line endings are tested. Nothing was installed or deployed from
+  this version, and no real profile was completed with it.
