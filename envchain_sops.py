@@ -23,6 +23,17 @@ VARIABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 DEVICES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {
     prefix + str(number) for prefix in ("COM", "LPT") for number in range(1, 10)
 }
+QUICKSTART = "https://github.com/obeone/envchain-sops#-quickstart"
+# Exit status SOPS reserves for "no master key could decrypt the data key".
+SOPS_KEY_UNAVAILABLE = 128
+# Both wordings mean that SOPS found no recipient for a new profile.
+NO_CREATION_RULE = re.compile("no matching creation rules found"
+                              "|config file not found, or has no creation rules")
+# gpg translates its messages, so other languages get the no-usable-key
+# diagnostic, which mentions the agent too. Forcing a language here would also
+# change the PIN prompts of an agent started by this call.
+AGENT_UNREACHABLE = re.compile("no gpg-agent running in this session"
+                               "|can't connect to the (?:gpg-)?agent|No agent running")
 USAGE = """Usage: envchain PROFILE[,PROFILE...] [--] COMMAND [ARGUMENT...]
        envchain (--set|-s) [--echo|-e] [--noecho|-n] PROFILE VARIABLE [VARIABLE...]
        envchain --unset PROFILE VARIABLE [VARIABLE...]
@@ -289,20 +300,90 @@ def sops_executable():
     return str(Path(executable).absolute())
 
 
-def run_sops(executable, arguments, directory, data=None):
-    """Keep secret payloads in pipes and suppress value-bearing diagnostics."""
+def explain_failure(operation, directory, status, diagnostics):
+    """Turn a SOPS failure into a fixed explanation that cannot leak a value.
+
+    SOPS quotes its input in some errors, for example the whole line of a
+    dotenv file it cannot parse. Its text is therefore only searched for known
+    phrases: nothing from it, not even a matched part, enters the result.
+
+    Parameters
+    ----------
+    operation : str
+        SOPS subcommand that failed.
+    directory : pathlib.Path
+        Profile directory, where SOPS starts looking for ``.sops.yaml``.
+    status : int
+        SOPS exit status.
+    diagnostics : bytes
+        Raw SOPS stderr, possibly holding secret values.
+
+    Returns
+    -------
+    str
+        Explanation built only from constants and ``directory``.
+    """
+    # SOPS wraps key errors in a "| " gutter, which can split any phrase.
+    text = re.sub(r"[\s|]+", " ", diagnostics.decode("utf-8", "replace"))
+    if operation == "encrypt" and NO_CREATION_RULE.search(text):
+        searched = ("the file named by SOPS_CONFIG" if os.environ.get("SOPS_CONFIG")
+                    else ".sops.yaml in " + str(directory) + " or its parent directories")
+        return "no creation rule matches this profile in " + searched + "; see " + QUICKSTART
+    if status == SOPS_KEY_UNAVAILABLE:
+        if AGENT_UNREACHABLE.search(text):
+            return ("gpg-agent is unreachable, so PGP keys cannot be used; if the agent is "
+                    "forwarded over SSH, check that the connection is open")
+        return ("none of the keys it is encrypted for could be used; check that your age key, "
+                "PGP secret key (or forwarded gpg-agent) or cloud identity is available "
+                "and unlocked")
+    return "unrecognised SOPS error, not shown because it may contain secret values"
+
+
+def run_sops(executable, arguments, directory, profile, data=None):
+    """Run one SOPS operation, keeping secret payloads in pipes.
+
+    Parameters
+    ----------
+    executable : str
+        Absolute path of the SOPS executable.
+    arguments : list of str
+        SOPS arguments, starting with the subcommand.
+    directory : pathlib.Path
+        Profile directory, used as working directory.
+    profile : str
+        Profile named in diagnostics; ``arguments`` may hold a staging path.
+    data : bytes, optional
+        Payload for standard input.
+
+    Returns
+    -------
+    bytes
+        SOPS standard output.
+
+    Raises
+    ------
+    EnvchainError
+        If SOPS fails. The message never contains SOPS output.
+    """
     result = subprocess.run([executable, *arguments], cwd=directory, input=data,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if result.returncode:
-        raise EnvchainError("SOPS operation failed (exit %s); no changes committed"
-                            % result.returncode)
+        operation = arguments[0]
+        raise EnvchainError("SOPS %s failed for profile %s (exit %s): %s; no changes committed" % (
+            operation, profile, result.returncode,
+            explain_failure(operation, directory, result.returncode, result.stderr)))
     return result.stdout
 
 
-def decrypt(executable, path):
-    """Decode one authenticated dotenv profile, rejecting unsafe env values."""
+def decrypt(executable, path, profile=None):
+    """Decode one authenticated dotenv profile, rejecting unsafe env values.
+
+    ``profile`` names the profile in diagnostics when ``path`` is a staging
+    file; it defaults to the name ``path`` carries.
+    """
     raw = run_sops(executable, ["decrypt", "--input-type", "dotenv",
-                               "--output-type", "json", str(path)], path.parent)
+                               "--output-type", "json", str(path)], path.parent,
+                   profile or path.stem)
     try:
         values = json.loads(raw)
         if not isinstance(values, dict):
@@ -510,7 +591,7 @@ def commit_staging(executable, staging, path, original, expected):
         If the candidate decrypts to anything else, or if the profile changed
         since ``original`` was read. The profile is left untouched.
     """
-    if decrypt(executable, staging) != expected:
+    if decrypt(executable, staging, path.stem) != expected:
         raise EnvchainError("encrypted profile verification failed; profile unchanged")
     require_unchanged(path, original)
     if not WINDOWS:
@@ -540,13 +621,13 @@ def save_profile(profile, keys, directory, executable, echo=True):
                     # Omit the filename to use stdin portably, including Windows.
                     encrypted = run_sops(executable, ["encrypt", "--input-type", "json",
                         "--output-type", "dotenv", "--filename-override", str(path)],
-                        directory, json.dumps(expected).encode("utf-8"))
+                        directory, profile, json.dumps(expected).encode("utf-8"))
                     destination.write(encrypted)
             if original is not None:
                 # Updating a ciphertext copy retains the original recipients.
                 for key, value in values.items():
                     run_sops(executable, ["set", "--value-stdin", str(staging), json.dumps([key])],
-                             directory, json.dumps(value).encode("utf-8"))
+                             directory, profile, json.dumps(value).encode("utf-8"))
             commit_staging(executable, staging, path, original, expected)
         finally:
             staging.unlink(missing_ok=True)
@@ -599,7 +680,8 @@ def unset_variables(profile, keys, directory, executable):
                 destination.write(original)
             # Editing a ciphertext copy retains the original recipients.
             for key in removed:
-                run_sops(executable, ["unset", str(staging), json.dumps([key])], directory)
+                run_sops(executable, ["unset", str(staging), json.dumps([key])], directory,
+                         profile)
             commit_staging(executable, staging, path, original, expected)
         finally:
             staging.unlink(missing_ok=True)

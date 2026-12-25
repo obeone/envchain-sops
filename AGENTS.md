@@ -101,9 +101,12 @@ scripts.
   existing profiles.
 - Plaintext only ever lives in pipes and memory. No plaintext temp file, no
   value on a command line, no decrypted value printed.
-- SOPS stderr is captured and dropped on purpose (it can contain secrets).
-  Errors report the exit status only. Do not surface SOPS output to help
-  debugging.
+- SOPS stderr is captured and never printed (it can contain secrets: SOPS
+  quotes a dotenv line it cannot parse). `explain_failure` only searches it
+  for known phrases and answers with fixed text. Do not surface any part of
+  SOPS output, matched or not, to help debugging.
+- gpg translates its messages, so an unreachable agent is only recognised in
+  English. Any other wording gets the no-usable-key explanation.
 - `--list PROFILE` prints variable names only. There is no `--show-value`,
   redacted or not: adding one breaks the invariant above.
 - Completion never decrypts: TAB must not raise a PIN prompt. The names it

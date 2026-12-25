@@ -1,5 +1,7 @@
 """Portable integration tests with real SOPS and disposable GPG recipients."""
 
+import contextlib
+import io
 import json
 from importlib import metadata
 import importlib.util
@@ -292,6 +294,79 @@ class EnvchainTests(unittest.TestCase):
         self.assertNotIn("synthetic-secret", result.stdout + result.stderr)
         self.assertEqual(list(self.profiles.glob(".envchain-*.env")), [])
 
+    def assert_failure(self, result, operation, profile, *phrases):
+        """Assert a one-line diagnostic naming the operation, profile and cause."""
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stdout, "")
+        diagnostic = result.stderr[result.stderr.index("envchain: "):]
+        self.assertTrue(diagnostic.startswith(
+            "envchain: SOPS %s failed for profile %s (exit " % (operation, profile)), diagnostic)
+        self.assertEqual(diagnostic.count("\n"), 1, diagnostic)
+        for phrase in phrases:
+            self.assertIn(phrase, diagnostic)
+
+    def test_explains_a_missing_sops_configuration(self):
+        """Without any .sops.yaml, creation names the searched directory and the quickstart."""
+        self.config.unlink()
+        result = self.run_cli("--set", "no-config", "VALUE", data="synthetic-secret\n")
+        self.assert_failure(result, "encrypt", "no-config", "no creation rule",
+                            str(self.profiles), "#-quickstart")
+        self.assertNotIn("synthetic-secret", result.stderr)
+
+    def test_explains_creation_rules_that_do_not_match(self):
+        """A .sops.yaml whose rules exclude the profile gets the same explanation."""
+        self.config.write_text("creation_rules:\n  - path_regex: elsewhere\n    pgp: "
+                               + self.fingerprint + "\n", encoding="utf-8")
+        result = self.run_cli("--set", "no-rule", "VALUE", data="synthetic-secret\n")
+        self.assert_failure(result, "encrypt", "no-rule", "no creation rule",
+                            str(self.profiles), "#-quickstart")
+
+    def test_explains_a_missing_decryption_key(self):
+        """A keyring without the private key is reported by every decrypting flow."""
+        # As short as "gnupg": macOS limits the length of the agent socket path.
+        home = self.root / "nokey"
+        home.mkdir(mode=0o700, exist_ok=True)
+        env = dict(self.env, GNUPGHOME=self.gnupg_home(self.gpg, home))
+        self.addCleanup(self.stop_agent, env)
+        for args in (("first", sys.executable, "-c", "pass"), ("--list", "first"),
+                     ("--unset", "first", "MARKER"), ("--set", "first", "MARKER")):
+            with self.subTest(args=args):
+                self.assert_failure(self.run_cli(*args, env=env), "decrypt", "first",
+                                    "none of the keys", "age key", "gpg-agent")
+
+    def test_explains_an_unreachable_gpg_agent(self):
+        """A known PGP key without any agent behind it is told apart from a missing key."""
+        home = self.root / "no-agent-gnupg"
+        home.mkdir(mode=0o700, exist_ok=True)
+        env = dict(self.env, GNUPGHOME=self.gnupg_home(self.gpg, home), LC_ALL="C")
+        env.pop("LANGUAGE", None)
+        public = subprocess.check_output([self.gpg, "--batch", "--export", self.fingerprint],
+                                         env=self.env, timeout=30)
+        # A server that only ever uses a forwarded agent disables autostart.
+        (home / "gpg.conf").write_text("no-autostart\n", encoding="utf-8")
+        subprocess.run([self.gpg, "--batch", "--import"], input=public, env=env,
+                       capture_output=True, timeout=30, check=True)
+        self.assert_failure(self.run_cli("first", sys.executable, "-c", "pass", env=env),
+                            "decrypt", "first", "gpg-agent is unreachable", "SSH")
+
+    def test_unrecognised_errors_never_quote_the_profile(self):
+        """SOPS quotes a malformed dotenv line; envchain keeps it to itself."""
+        (self.profiles / "broken.env").write_text("export synthetic-secret\n", encoding="utf-8")
+        command = ["sops", "decrypt", "--input-type", "dotenv", "--output-type", "json",
+                   str(self.profiles / "broken.env")]
+        raw = subprocess.run(command, env=self.env, capture_output=True, timeout=30)
+        self.assertIn(b"synthetic-secret", raw.stderr, "SOPS no longer quotes its input")
+        result = self.run_cli("--list", "broken")
+        self.assert_failure(result, "decrypt", "broken", "unrecognised SOPS error")
+        self.assertNotIn("synthetic-secret", result.stderr)
+
+    def stop_agent(self, env):
+        """Stop the agent a disposable GnuPG home may have started."""
+        gpgconf = shutil.which("gpgconf")
+        if gpgconf:
+            subprocess.run([gpgconf, "--kill", "gpg-agent"], env=env,
+                           capture_output=True, timeout=10)
+
     def test_invalid_variable_names(self):
         """Assignments, reserved metadata and invalid identifiers are rejected."""
         for key in ("VALUE=data", "BAD-NAME", "1VALUE", "sops_version", "SOPS_VERSION"):
@@ -580,6 +655,109 @@ class EnvchainTests(unittest.TestCase):
             self.assertEqual(profile.read_bytes(), original)
         finally:
             lock.unlink()
+
+
+class SopsFailureTests(unittest.TestCase):
+    """Check failure reports against canned SOPS output on any host."""
+
+    SECRET = "synthetic-secret"
+    # Every recognised wording is wrapped the way SOPS wraps it and surrounded
+    # by a secret, so each explanation is also tested for leaks.
+    CAUSES = {
+        "missing config": ("encrypt", 1, "config file not found, or has no creation rules, "
+                           "and no keys provided", "no creation rule"),
+        "no matching rule": ("encrypt", 1, "error loading config: no matching creation rules found",
+                             "no creation rule"),
+        "no key": ("decrypt", 128, "gpg: decryption failed: No secret key", "none of the keys"),
+        "no agent": ("decrypt", 128, "gpg: no gpg-agent running in\n      | this session",
+                     "gpg-agent is unreachable"),
+        "lost agent": ("decrypt", 128, "gpg: can't connect to the\n      | gpg-agent: End of file",
+                       "gpg-agent is unreachable"),
+        "unknown": ("decrypt", 25, "Could not decrypt value", "unrecognised SOPS error"),
+        "key phrase without the key status": ("decrypt", 1, "No agent running",
+                                              "unrecognised SOPS error"),
+    }
+
+    def setUp(self):
+        """Import a fresh module and prepare a profile directory."""
+        spec = importlib.util.spec_from_file_location("envchain_sops", SCRIPT)
+        self.module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.module)
+        temporary = tempfile.TemporaryDirectory(prefix="envchain-test-")
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name)
+        (self.directory / "stored.env").write_text("placeholder\n", encoding="utf-8")
+
+    def run_failing(self, operation, status, text, *arguments, **environment):
+        """Run the CLI while one SOPS operation fails, and return its output.
+
+        Parameters
+        ----------
+        operation : str
+            SOPS subcommand that fails; ``decrypt`` succeeds otherwise.
+        status : int
+            Exit status of the failing operation.
+        text : str
+            Message SOPS prints, between two lines holding the secret.
+        *arguments : str
+            Command line of envchain.
+        **environment : str
+            Variables added to the environment.
+
+        Returns
+        -------
+        tuple of (int, str)
+            Exit status of envchain and everything it printed.
+        """
+        noise = "invalid line: TOKEN=" + self.SECRET
+
+        def sops(command, **_):
+            """Stand in for SOPS, failing only the requested operation."""
+            if command[1] == operation:
+                return subprocess.CompletedProcess(
+                    command, status, self.SECRET.encode(), "\n".join((noise, text, noise)).encode())
+            return subprocess.CompletedProcess(command, 0, b'{"TOKEN": "old", "KEPT": "old"}', b"")
+
+        output = io.StringIO()
+        variables = dict({"ENVCHAIN_DIR": str(self.directory), "SOPS_CONFIG": ""}, **environment)
+        with (mock.patch.object(self.module, "sops_executable", return_value="sops"),
+              mock.patch.object(self.module.subprocess, "run", side_effect=sops),
+              mock.patch.dict(os.environ, variables),
+              mock.patch.object(sys, "stdin", io.StringIO(self.SECRET + "\n")),
+              contextlib.redirect_stdout(output), contextlib.redirect_stderr(output)):
+            return self.module.main(list(arguments)), output.getvalue()
+
+    def test_every_cause_is_explained_without_leaking_sops_output(self):
+        """A secret in SOPS stderr or stdout never reaches the terminal."""
+        for name, (operation, status, text, expected) in self.CAUSES.items():
+            with self.subTest(cause=name):
+                arguments = (("--set", "created", "TOKEN") if operation == "encrypt"
+                             else ("--list", "stored"))
+                code, output = self.run_failing(operation, status, text, *arguments)
+                self.assertEqual(code, 1)
+                self.assertIn(expected, output)
+                self.assertIn("(exit %d)" % status, output)
+                self.assertNotIn(self.SECRET, output)
+
+    def test_names_the_failed_operation_and_profile(self):
+        """Staging files never replace the profile name in the report."""
+        for operation, arguments in (("encrypt", ("--set", "created", "TOKEN")),
+                                     ("decrypt", ("stored", "command")),
+                                     ("set", ("--set", "stored", "TOKEN")),
+                                     ("unset", ("--unset", "stored", "TOKEN"))):
+            with self.subTest(operation=operation):
+                _, output = self.run_failing(operation, 1, "anything", *arguments)
+                profile = "created" if operation == "encrypt" else "stored"
+                self.assertIn("SOPS %s failed for profile %s " % (operation, profile), output)
+                self.assertNotIn(self.SECRET, output)
+
+    def test_missing_rule_points_at_sops_config_when_set(self):
+        """SOPS_CONFIG replaces the directory search, so the report says so."""
+        text = "error loading config: no matching creation rules found"
+        _, output = self.run_failing("encrypt", 1, text, "--set", "created", "TOKEN",
+                              SOPS_CONFIG="custom.yaml")
+        self.assertIn("SOPS_CONFIG", output)
+        self.assertNotIn(str(self.directory), output)
 
 
 class ProfileDirectoryTests(unittest.TestCase):
