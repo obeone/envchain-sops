@@ -122,3 +122,29 @@ and Ctrl+C behavior require validation on a Windows runner or Windows machine.
 - Completion was not tried in a POSIX shell on Windows (Git Bash, MSYS2), where
   only the LF line endings are tested. Nothing was installed or deployed from
   this version, and no real profile was completed with it.
+
+## 2.2.1 (2026-12-25)
+
+- SOPS failures name the operation and the profile, and explain a missing
+  creation rule, unusable keys and an unreachable `gpg-agent`. SOPS stderr is
+  searched for known phrases and never printed. Exit codes are unchanged,
+  hence the patch version.
+- Eight new tests: the three causes and the unknown-error fallback against
+  real SOPS and GnuPG, then canned SOPS errors that surround every cause with
+  a secret and check that it never reaches the output.
+- An unreachable agent is only recognised when gpg speaks English. In French,
+  gpg's messages were seen to differ, and the no-usable-key explanation is
+  printed.
+- The Linux quickstart was extracted from the README and run as written in
+  fresh `python:3.13-slim` containers, with a throwaway key, a local wheel of
+  this code and `gh` replaced by a stub. It passed with SOPS 3.13.3 and age
+  1.4.0. With SOPS 3.11.0 and age 1.4.0 it passed with the documented
+  `-pq=false` and failed without it.
+- macOS suite: 65 tests discovered, 63 passed, two skipped (native Windows and
+  PowerShell, and the bash-completion loader).
+- CI matrix on `98586cb`: Ubuntu and Windows, Python 3.10 and 3.13, all four
+  jobs pass. Ubuntu ran 65 tests with one skipped, Windows 65 with ten
+  skipped. An earlier job failed while downloading SOPS (HTTP 403, rate limit)
+  and passed when run again.
+- The PowerShell quickstart was not run on Windows. The PGP variant was not
+  followed from the README, and no real forwarded agent was used.
