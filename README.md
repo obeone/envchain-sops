@@ -102,11 +102,50 @@ machines where no such vault is open.
 
 ## ⚡ Quickstart
 
+You need [SOPS](https://getsops.io/docs/) and
+[age](https://github.com/FiloSottile/age#installation) in `PATH`. The setup
+below is done once per machine; skip the steps you already have.
+
+On Linux:
+
 ```bash
 uv tool install envchain-sops
+
+# Create an age key where SOPS looks for it
+mkdir -m 700 -p ~/.config/sops/age ~/.config/envchain
+age-keygen -o ~/.config/sops/age/keys.txt
+
+# Tell SOPS to encrypt new profiles for that key
+cat > ~/.config/envchain/.sops.yaml <<EOF
+creation_rules:
+  - age: $(age-keygen -y ~/.config/sops/age/keys.txt)
+EOF
+```
+
+On Windows, in PowerShell, after [installing envchain](#windows):
+
+```powershell
+New-Item -ItemType Directory -Force "$env:APPDATA\sops\age", "$env:APPDATA\envchain"
+age-keygen -o "$env:APPDATA\sops\age\keys.txt"
+$recipient = age-keygen -y "$env:APPDATA\sops\age\keys.txt"
+Set-Content -Encoding ascii "$env:APPDATA\envchain\.sops.yaml" "creation_rules:`n  - age: $recipient"
+```
+
+Then, on both, store a variable (you are prompted for its value) and run a
+command with it:
+
+```bash
 envchain --set github GITHUB_TOKEN
 envchain github gh repo list
 ```
+
+- `keys.txt` is what decrypts your profiles: back it up, and keep it private.
+- To use PGP, for example with a
+  [forwarded `gpg-agent`](#secrets-that-only-exist-while-you-are-connected),
+  skip the age key and write `- pgp: YOUR_KEY_FINGERPRINT` as the rule.
+- With SOPS 3.11 and age 1.4 or newer, create the key with
+  `age-keygen -pq=false`: the default post-quantum keys need SOPS 3.12.
+- If you set `XDG_CONFIG_HOME`, use it in place of `~/.config` above.
 
 ---
 
@@ -389,8 +428,11 @@ the workflow must run on a Windows runner to establish that result. See
 
 Decrypted data passes through process pipes and memory. The wrapper does not
 create plaintext temporary files or print decrypted values. SOPS diagnostics
-are suppressed because they may contain sensitive data. The child command's
-own output is inherited and remains the command's responsibility.
+are never printed because they may contain sensitive data. envchain names the
+operation and the profile that failed, and explains the causes it recognises
+in its own words: no matching creation rule, no usable key, unreachable
+`gpg-agent`. The child command's own output is inherited and remains the
+command's responsibility.
 
 All profiles must decrypt successfully before the command starts. The
 caller's environment is unchanged. Child stdin, stdout, stderr and exit
