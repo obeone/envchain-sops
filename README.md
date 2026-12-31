@@ -26,6 +26,56 @@ creates `envchain` on Linux and a native `envchain.exe` launcher on Windows.
 | ✍️ | Safe updates | `--set` locks, stages, verifies and replaces atomically |
 | 🧱 | Recipients preserved | Existing profiles keep their recipients on update |
 | 🙈 | No plaintext on disk | Decrypted data stays in pipes and memory |
+| ⌨️ | Shell completion | bash and zsh, without ever decrypting a profile |
+
+---
+
+## ⚡ Quickstart
+
+You need [SOPS](https://getsops.io/docs/) and
+[age](https://github.com/FiloSottile/age#installation) in `PATH`. The setup
+below is done once per machine; skip the steps you already have.
+
+On Linux:
+
+```bash
+uv tool install envchain-sops
+
+# Create an age key where SOPS looks for it
+mkdir -m 700 -p ~/.config/sops/age ~/.config/envchain
+age-keygen -o ~/.config/sops/age/keys.txt
+
+# Tell SOPS to encrypt new profiles for that key
+cat > ~/.config/envchain/.sops.yaml <<EOF
+creation_rules:
+  - age: $(age-keygen -y ~/.config/sops/age/keys.txt)
+EOF
+```
+
+On Windows, in PowerShell, after [installing envchain](#windows):
+
+```powershell
+New-Item -ItemType Directory -Force "$env:APPDATA\sops\age", "$env:APPDATA\envchain"
+age-keygen -o "$env:APPDATA\sops\age\keys.txt"
+$recipient = age-keygen -y "$env:APPDATA\sops\age\keys.txt"
+Set-Content -Encoding ascii "$env:APPDATA\envchain\.sops.yaml" "creation_rules:`n  - age: $recipient"
+```
+
+Then, on both, store a variable (you are prompted for its value) and run a
+command with it:
+
+```bash
+envchain --set github GITHUB_TOKEN
+envchain github gh repo list
+```
+
+- `keys.txt` is what decrypts your profiles: back it up, and keep it private.
+- To use PGP, for example with a
+  [forwarded `gpg-agent`](#secrets-that-only-exist-while-you-are-connected),
+  skip the age key and write `- pgp: YOUR_KEY_FINGERPRINT` as the rule.
+- With SOPS 3.11 and age 1.4 or newer, create the key with
+  `age-keygen -pq=false`: the default post-quantum keys need SOPS 3.12.
+- If you set `XDG_CONFIG_HOME`, use it in place of `~/.config` above.
 
 ---
 
@@ -101,55 +151,6 @@ machines where no such vault is open.
 
 ---
 
-## ⚡ Quickstart
-
-You need [SOPS](https://getsops.io/docs/) and
-[age](https://github.com/FiloSottile/age#installation) in `PATH`. The setup
-below is done once per machine; skip the steps you already have.
-
-On Linux:
-
-```bash
-uv tool install envchain-sops
-
-# Create an age key where SOPS looks for it
-mkdir -m 700 -p ~/.config/sops/age ~/.config/envchain
-age-keygen -o ~/.config/sops/age/keys.txt
-
-# Tell SOPS to encrypt new profiles for that key
-cat > ~/.config/envchain/.sops.yaml <<EOF
-creation_rules:
-  - age: $(age-keygen -y ~/.config/sops/age/keys.txt)
-EOF
-```
-
-On Windows, in PowerShell, after [installing envchain](#windows):
-
-```powershell
-New-Item -ItemType Directory -Force "$env:APPDATA\sops\age", "$env:APPDATA\envchain"
-age-keygen -o "$env:APPDATA\sops\age\keys.txt"
-$recipient = age-keygen -y "$env:APPDATA\sops\age\keys.txt"
-Set-Content -Encoding ascii "$env:APPDATA\envchain\.sops.yaml" "creation_rules:`n  - age: $recipient"
-```
-
-Then, on both, store a variable (you are prompted for its value) and run a
-command with it:
-
-```bash
-envchain --set github GITHUB_TOKEN
-envchain github gh repo list
-```
-
-- `keys.txt` is what decrypts your profiles: back it up, and keep it private.
-- To use PGP, for example with a
-  [forwarded `gpg-agent`](#secrets-that-only-exist-while-you-are-connected),
-  skip the age key and write `- pgp: YOUR_KEY_FINGERPRINT` as the rule.
-- With SOPS 3.11 and age 1.4 or newer, create the key with
-  `age-keygen -pq=false`: the default post-quantum keys need SOPS 3.12.
-- If you set `XDG_CONFIG_HOME`, use it in place of `~/.config` above.
-
----
-
 ## 📦 Installation
 
 Requirements: Python 3.10 or newer, SOPS 3.11 or newer in `PATH`, and access
@@ -196,8 +197,6 @@ py -m venv .venv
 $env:PATH = "$PWD\.venv\Scripts;$env:PATH"
 envchain --version
 ```
-
-This tool has no Python runtime dependencies.
 
 The `PATH` assignment above lasts for the current PowerShell session. To use
 the command in future sessions, add the virtual environment's `Scripts`
@@ -452,6 +451,21 @@ they are accepted after `--set`, reported on stderr and ignored.
 | `python envchain_sops.py --version` | Run from the source tree, no install |
 | `uv build` | Build the wheel and the source distribution |
 
+Integration tests require SOPS and GnuPG in `PATH`. They generate disposable
+recipients and never read personal profiles or use personal private keys.
+The post-quantum tests also need age 1.4 and SOPS 3.12 or newer, and are
+skipped otherwise.
+
+GitHub Actions runs the suite on Ubuntu and Windows:
+
+| SOPS | Python | Covers |
+| --- | --- | --- |
+| 3.11.0, the oldest supported | 3.10 and 3.13 | Everything except post-quantum keys |
+| 3.13.3 | 3.13 | Everything, with age 1.4.0 |
+
+The terminal prompt and shell completion tests are skipped on Windows.
+[VERIFICATION.md](VERIFICATION.md) records what each release actually checked.
+
 ### Releases
 
 The version is the git tag, read at build time by `setuptools-scm`. Nothing
@@ -464,19 +478,6 @@ Builds between two tags get a development version on their own, such as
 ```bash
 gh release create v1.2.3 --generate-notes
 ```
-
-Integration tests require SOPS and GnuPG in `PATH`. They generate disposable
-recipients and never read personal profiles or use personal private keys.
-The post-quantum tests also need age 1.4 and SOPS 3.12 or newer, and are
-skipped otherwise.
-
-The included GitHub Actions workflow runs Python 3.10 and 3.13 on Ubuntu and
-Windows, including a native PowerShell invocation of the installed launcher.
-These jobs use SOPS 3.11.0, the oldest supported release; one more job per
-system uses a recent SOPS to run the post-quantum tests.
-Windows execution has not been validated in the originating Linux session;
-the workflow must run on a Windows runner to establish that result. See
-`VERIFICATION.md` for what each release actually checked.
 
 ---
 
@@ -514,14 +515,14 @@ flowchart TB
 
     subgraph Set [Update a profile]
         L[Lock profile] --> R[Decrypt current values]
-        R --> I[Read new values from terminal or stdin]
+        R --> I[Read new values, or drop the unset ones]
         I --> S[Stage ciphertext next to the profile]
         S --> C[Decrypt staging file and compare]
         C --> A[fsync, then atomic replace]
     end
 
     RUN -->|PROFILE COMMAND| D
-    RUN -->|--set| L
+    RUN -->|"--set or --unset"| L
     D -.-> SOPS[(SOPS)]
     R -.-> SOPS
     S -.-> SOPS
