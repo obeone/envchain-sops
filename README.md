@@ -12,12 +12,17 @@ Run a command with SOPS-encrypted environment profiles on Linux or Windows.
 The same Python implementation powers both systems. Installing the package
 creates `envchain` on Linux and a native `envchain.exe` launcher on Windows.
 
+With a GPG key, a server can use its secrets
+[only while you are connected over SSH](#-unlock-secrets-only-while-you-are-connected):
+the key never leaves your machine.
+
 ---
 
 ## 🚀 Features
 
 | | Feature | Details |
 | --- | --- | --- |
+| 🔑 | Unlocked by your SSH session | With a forwarded `gpg-agent`, the server cannot decrypt anything once you leave |
 | 🔐 | Encrypted profiles | SOPS dotenv files, PGP, age or cloud KMS recipients |
 | ⚛️ | Post-quantum keys | Works with the keys age 1.4 generates by default (needs SOPS 3.12 or newer) |
 | 🧩 | Profile stacking | `first,second` loads left to right, last value wins |
@@ -71,11 +76,148 @@ envchain github gh repo list
 
 - `keys.txt` is what decrypts your profiles: back it up, and keep it private.
 - To use PGP, for example with a
-  [forwarded `gpg-agent`](#secrets-that-only-exist-while-you-are-connected),
+  [forwarded `gpg-agent`](#-unlock-secrets-only-while-you-are-connected),
   skip the age key and write `- pgp: YOUR_KEY_FINGERPRINT` as the rule.
 - With SOPS 3.11 and age 1.4 or newer, create the key with
   `age-keygen -pq=false`: the default post-quantum keys need SOPS 3.12.
 - If you set `XDG_CONFIG_HOME`, use it in place of `~/.config` above.
+
+---
+
+## 🔑 Unlock secrets only while you are connected
+
+Encrypt the server's profiles for a GPG key that stays on your own machine,
+and forward your `gpg-agent` over SSH. The server holds the encrypted files
+and your public key. Your agent does every decryption, through the SSH
+connection.
+
+```mermaid
+sequenceDiagram
+    participant S as Server
+    participant A as Your machine
+    A->>S: ssh, forwards gpg-agent
+    S->>A: envchain asks to decrypt
+    A-->>S: data key of the profile
+    Note over S: the command runs
+    A-xS: you disconnect
+    Note over S: decryption fails
+```
+
+| Situation | What the server can do |
+| --- | --- |
+| You are connected over SSH | Decrypt profiles through your forwarded agent |
+| You disconnect | Nothing: the socket is dead, profiles are ciphertext |
+| The disk, a backup or a snapshot leaks | Nothing: no private key was ever stored there |
+| A cron job or a compromised service runs later | Nothing, for the same reason |
+
+A vault unlocked at boot, or a key file left on the server, cannot offer
+that. A hardware token on your machine works too, with its PIN or touch
+confirmation.
+
+### Set it up
+
+You need GnuPG on both sides, and SOPS and envchain on the server.
+
+1. On your machine, create a key if you have none, then send its public half
+   to the server. Replace `FINGERPRINT` with the one `gpg` lists:
+
+   ```bash
+   gpg --quick-generate-key "Your Name <you@example.org>"
+   gpg --list-keys you@example.org
+   gpg --export --armor FINGERPRINT | ssh myserver gpg --import
+   ```
+
+2. On the server, encrypt new profiles for that key, and keep `gpg` from
+   starting an empty agent of its own in place of yours:
+
+   ```bash
+   mkdir -m 700 -p ~/.config/envchain
+   cat > ~/.config/envchain/.sops.yaml <<EOF
+   creation_rules:
+     - pgp: FINGERPRINT
+   EOF
+   echo no-autostart >> ~/.gnupg/gpg.conf
+   ```
+
+3. Still on the server, let a new connection replace the socket left by the
+   previous one. Add this line to `/etc/ssh/sshd_config`, then reload the SSH
+   service:
+
+   ```text
+   StreamLocalBindUnlink yes
+   ```
+
+4. Find both socket paths:
+
+   ```bash
+   gpgconf --list-dir agent-extra-socket   # on your machine
+   gpgconf --list-dir agent-socket         # on the server
+   ```
+
+   and forward the first onto the second, in `~/.ssh/config` on your machine:
+
+   ```text
+   Host myserver
+       RemoteForward <server agent-socket> <local agent-extra-socket>
+   ```
+
+5. Start your agent and connect. Both `--set` and running a command need the
+   forwarded agent, because `--set` checks what it wrote:
+
+   ```bash
+   gpgconf --launch gpg-agent
+   ssh myserver
+   envchain --set github GITHUB_TOKEN
+   envchain github gh repo list
+   ```
+
+Without your connection, the same command stops before it starts:
+
+```text
+envchain: SOPS decrypt failed for profile github (exit 128): gpg-agent is unreachable, so PGP keys cannot be used; if the agent is forwarded over SSH, check that the connection is open; no changes committed
+```
+
+If the forward fails on a server that uses systemd, the
+[GnuPG wiki](https://wiki.gnupg.org/AgentForwarding) covers the socket
+directory that is deleted at logout.
+
+### What it does not protect
+
+- While you are connected, anyone able to reach the socket on the server
+  (root included) can ask your agent to decrypt. Forward only to hosts you
+  trust, and prefer a token that asks for a touch on each use.
+- A command already running keeps the variables it received, even after you
+  disconnect.
+
+### GPG and post-quantum keys
+
+Most GPG keys, including the one created above, are not post-quantum. Someone
+who copies a profile today could decrypt it once a large enough quantum
+computer exists. Keeping the private key on another machine does not help
+here: such an attack works from the encrypted file and the public key. Adding
+a post-quantum age key to the same profile does not help either, since either
+key opens it.
+
+| Profile encrypted for | Private key off the server | Post-quantum |
+| --- | --- | --- |
+| age key made before 1.4, on the server | No | No |
+| age 1.4 default key, on the server | No | Yes |
+| Usual GPG key, forwarded | Yes | No |
+| GPG key with Kyber, forwarded | Yes | Yes |
+
+The last row needs GnuPG 2.5 or newer on your machine and on the server. Many
+distributions still ship 2.4 or older, which cannot encrypt for such a key.
+Create it in step 1 with:
+
+```bash
+gpg --quick-generate-key "Your Name <you@example.org>" pqc
+```
+
+If you cannot have both, choose by threat: a forwarded GPG key against a
+server that gets stolen or compromised while you are away, a
+[post-quantum age key](#post-quantum-age-keys) for secrets that must stay
+secret for many years. Secrets you replace regularly suffer little from the
+quantum risk.
 
 ---
 
@@ -99,47 +241,6 @@ SOPS-encrypted files.
 | Sharing a profile | Not possible | Add a recipient to the profile |
 | Version control | Not possible | Profiles are ciphertext, safe to commit |
 | Install | Compiled C, needs libsecret and readline on Linux | One Python file, standard library only |
-
-### Secrets that only exist while you are connected
-
-With PGP recipients, the private key does not have to live on the server at
-all. Forward your local `gpg-agent` over SSH: the server holds the encrypted
-profiles and your public key, and every decryption is performed by the agent
-on your own machine, through the forwarded socket.
-
-| Situation | What the server can do |
-| --- | --- |
-| You are connected over SSH | Decrypt profiles through your forwarded agent |
-| You disconnect | Nothing: the socket is gone, profiles are ciphertext |
-| The disk, a backup or a snapshot leaks | Nothing: no private key was ever stored there |
-| A cron job or a compromised service runs later | Nothing, for the same reason |
-
-The secrets are usable exactly as long as you are present, and unreachable
-the rest of the time. A vault unlocked at boot, or a key file left on the
-server, cannot offer that. A hardware token on your machine keeps working
-too, with its PIN or touch confirmation.
-
-Find the socket paths, on each side:
-
-```bash
-gpgconf --list-dir agent-extra-socket   # on your machine
-gpgconf --list-dir agent-socket         # on the server
-```
-
-Then forward the first onto the second in `~/.ssh/config`:
-
-```text
-Host myserver
-    RemoteForward <server agent-socket> <local agent-extra-socket>
-```
-
-On the server, import your public key (`gpg --import`) and set
-`StreamLocalBindUnlink yes` in `sshd_config`, so a stale socket from a
-previous session does not block the next forward.
-
-While the session is open, anyone able to reach the forwarded socket on the
-server (root included) can ask your agent to decrypt. Forward only to hosts
-you trust, and prefer a key that asks for confirmation on each use.
 
 ### On macOS, use the Keychain version
 
@@ -283,8 +384,10 @@ commands below are for Linux; on Windows, the key file is
    the old key from `keys.txt` once nothing else uses it.
 
 A profile is only as strong as its weakest recipient. Keeping an `age1...`
-X25519 key or a classic PGP key beside the new one keeps the profile
-readable by whoever breaks that key.
+X25519 key or a usual GPG key beside the new one keeps the profile readable
+by whoever breaks that key. See
+[GPG and post-quantum keys](#gpg-and-post-quantum-keys) to combine a
+post-quantum key with SSH forwarding.
 
 Migration does not protect copies made before it, such as Git history,
 backups or synced folders. If those may have leaked, replace the secrets
