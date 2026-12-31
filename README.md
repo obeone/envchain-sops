@@ -127,47 +127,42 @@ You need GnuPG on both sides, and SOPS and envchain on the server.
 
    ```text
    sec   ed25519 2026-12-31 [SC]
-         0123456789ABCDEF0123456789ABCDEF01234567   <- the fingerprint
-   uid           [ultimate] Your Name <you@example.org>   <- the address
-   ssb   cv25519 2026-12-31 [E]
+         0123456789ABCDEF0123456789ABCDEF01234567   <- copy this fingerprint
+   uid           [ultimate] Your Name <you@example.org>
+   ssb   cv25519 2026-12-31 [E]                     <- [E]: it can encrypt
    ```
 
-   If a key is listed, use it: note its address. If nothing is listed, create
-   one with your own name and address:
+   If a key is listed, copy its fingerprint. Skip keys marked `revoked` or
+   `expired`. If nothing is listed, create a key with your own name and
+   address, then run the command above again:
 
    ```bash
    gpg --quick-generate-key "Your Name <you@example.org>"
    ```
 
-2. Still on your machine, send the public half to the server. Replace
-   `you@example.org` with the address of your key, and `myserver` with your
-   server. Connect as the user who will run envchain, since each user has
-   their own keyring:
+2. Still on your machine, send the public half to the server. Put your
+   fingerprint after `KEY=`, and replace `myserver`. Connect as the user who
+   will run envchain, since each user has their own keyring:
 
    ```bash
-   gpg --export --armor you@example.org | ssh myserver gpg --import
+   KEY=0123456789ABCDEF0123456789ABCDEF01234567
+   gpg --export --armor "$KEY" | ssh myserver gpg --import
    ```
 
-3. On the server, encrypt new profiles for that key. Only the first line is
-   to be changed, with the same address:
+3. On the server, encrypt new profiles for that key. Put the same fingerprint
+   after `KEY=`:
 
    ```bash
-   KEY=you@example.org
+   KEY=0123456789ABCDEF0123456789ABCDEF01234567
    mkdir -m 700 -p ~/.gnupg ~/.config/envchain
-   FINGERPRINT=$(gpg --list-keys --with-colons "$KEY" | awk -F: '/^pub/ {ok = $2 !~ /[der]/} /^fpr/ && ok {print $10; exit}')
-   printf 'creation_rules:\n  - pgp: %s\n' "$FINGERPRINT" > ~/.config/envchain/.sops.yaml
+   printf 'creation_rules:\n  - pgp: %s\n' "$KEY" > ~/.config/envchain/.sops.yaml
    echo no-autostart >> ~/.gnupg/gpg.conf
-   cat ~/.config/envchain/.sops.yaml
+   gpg --list-keys "$KEY"
    ```
 
-   The last command must show your fingerprint after `pgp:`. If nothing
-   follows it, this user has no usable key for that address (revoked and
-   expired keys are ignored): go back to step 2.
-   `no-autostart` keeps `gpg` from starting an empty agent of its own in
-   place of yours.
-
-   If `gpg --import` listed several keys in step 2, they share the address.
-   Set `KEY` to the fingerprint of the one you want instead of the address.
+   The last command must show your key. If it does not, the key was not
+   imported for this user: go back to step 2. `no-autostart` keeps `gpg` from
+   starting an empty agent of its own in place of yours.
 
 4. Still on the server, let a new connection replace the socket left by the
    previous one. Add this line to `/etc/ssh/sshd_config`, then reload the SSH
