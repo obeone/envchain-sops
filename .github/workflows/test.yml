@@ -39,23 +39,21 @@ jobs:
           SOPS_VERSION: ${{ matrix.sops }}
         run: |
           import hashlib
-          import json
           import os
           from pathlib import Path
           import urllib.request
 
-          base = 'https://api.github.com/repos/getsops/sops/releases/tags/v' + os.environ['SOPS_VERSION']
-          with urllib.request.urlopen(base) as response:
-              release = json.load(response)
-          suffix = '.amd64.exe' if os.name == 'nt' else '.linux.amd64'
-          binary = next(asset for asset in release['assets'] if asset['name'].endswith(suffix))
-          sums = next(asset for asset in release['assets'] if asset['name'].endswith('.checksums.txt'))
-          with urllib.request.urlopen(binary['browser_download_url']) as response:
+          # Direct downloads: the unauthenticated API is rate limited per runner IP.
+          name = 'sops-v' + os.environ['SOPS_VERSION']
+          base = ('https://github.com/getsops/sops/releases/download/v'
+                  + os.environ['SOPS_VERSION'] + '/')
+          binary = name + ('.amd64.exe' if os.name == 'nt' else '.linux.amd64')
+          with urllib.request.urlopen(base + binary) as response:
               payload = response.read()
-          with urllib.request.urlopen(sums['browser_download_url']) as response:
+          with urllib.request.urlopen(base + name + '.checksums.txt') as response:
               checksums = response.read().decode()
           expected = next(line.split()[0] for line in checksums.splitlines()
-                          if line.split()[-1].lstrip('*') == binary['name'])
+                          if line.split()[-1].lstrip('*') == binary)
           assert hashlib.sha256(payload).hexdigest() == expected, 'SOPS checksum mismatch'
           directory = Path(os.environ['RUNNER_TEMP']) / 'envchain-sops-tools'
           directory.mkdir(exist_ok=True)
