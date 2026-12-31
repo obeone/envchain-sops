@@ -196,6 +196,14 @@ You need GnuPG on both sides, and SOPS and envchain on the server.
    envchain github gh repo list
    ```
 
+Already logged in? Keep that session open. Run this in another terminal on
+your machine: it only carries the forward, which every session of the same
+user on the server can use. Ctrl+C closes it.
+
+```bash
+ssh -N -S none -o ExitOnForwardFailure=yes myserver
+```
+
 Without your connection, the same command stops before it starts:
 
 ```text
