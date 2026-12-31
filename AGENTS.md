@@ -23,7 +23,9 @@ cover it (see `VERIFICATION.md`).
 ## Commands
 
 Tests need `sops` (3.11 or newer) and `gpg` in `PATH`. They build a
-disposable GPG home and never touch personal profiles or keys.
+disposable GPG home and never touch personal profiles or keys. The
+post-quantum tests also need `age-keygen` 1.4 and SOPS 3.12, and are skipped
+otherwise.
 
 ```bash
 python3 -m unittest discover -s tests -v                    # full suite
@@ -116,7 +118,12 @@ scripts.
   so command lines written for the Keychain envchain keep working.
 - An existing profile is updated with `sops set`, never re-encrypted, so its
   recipients survive a change of `.sops.yaml` creation rules. Switching the
-  update path to decrypt-then-encrypt silently changes recipients.
+  update path to decrypt-then-encrypt silently changes recipients. Moving a
+  profile to a post-quantum age key therefore takes `sops updatekeys` and
+  `sops rotate`, as the README describes.
+- Post-quantum age recipients (`age1pq1...`) need SOPS 3.12: it embeds its own
+  age library, so the installed `age` version does not matter for decryption.
+  The minimum stays 3.11 for every other recipient.
 - Variable names starting with `sops_` (any case) are rejected: they collide
   with SOPS dotenv metadata keys.
 - Profile names are flat ASCII. Path separators, empty comma elements,
@@ -146,6 +153,10 @@ Windows branches on any host.
 Terminal prompt behaviour (echo by default, hidden with `--noecho`/`-n`) is
 tested through a real pseudo-terminal in `run_terminal_set`; those tests and
 the symlink test are skipped on Windows, the PowerShell test everywhere else.
+
+`tests/test_age.py` runs the profile operations and the README migration with
+disposable post-quantum age keys. CI covers it in the jobs that install a
+recent SOPS; the others keep testing SOPS 3.11.0, where it is skipped.
 
 `tests/test_completion.py` presses TAB in interactive bash and zsh sessions
 through a pseudo-terminal, with placeholder profiles and a `sops` that must
