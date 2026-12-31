@@ -19,6 +19,7 @@ creates `envchain` on Linux and a native `envchain.exe` launcher on Windows.
 | | Feature | Details |
 | --- | --- | --- |
 | 🔐 | Encrypted profiles | SOPS dotenv files, PGP, age or cloud KMS recipients |
+| ⚛️ | Post-quantum keys | Works with the keys age 1.4 generates by default (needs SOPS 3.12 or newer) |
 | 🧩 | Profile stacking | `first,second` loads left to right, last value wins |
 | 🖥️ | One codebase | Same module on Linux and Windows, standard library only |
 | 🎯 | No shell in between | Arguments, streams and exit status pass through untouched |
@@ -154,6 +155,8 @@ envchain github gh repo list
 Requirements: Python 3.10 or newer, SOPS 3.11 or newer in `PATH`, and access
 to the keys or cloud identity needed by your existing SOPS profiles. GnuPG is
 required for PGP recipients; age recipients do not require GnuPG.
+Post-quantum age keys, the default since age 1.4.0, need SOPS 3.12 or newer:
+see [Post-quantum age keys](#post-quantum-age-keys).
 
 Install SOPS using the
 [official installation instructions](https://getsops.io/docs/).
@@ -238,6 +241,55 @@ directory's ACL; keep the profiles directory restricted to your Windows user.
 SOPS encryption-selection rules still apply, including rules that
 deliberately leave selected fields unencrypted. Configure those rules
 consistently with the sensitivity of your environment variables.
+
+### Post-quantum age keys
+
+Since version 1.4.0, `age-keygen` generates post-quantum keys by default, and
+age considers its older X25519 keys no longer fit for long-term
+confidentiality: someone who copies a file today could decrypt it once a large
+enough quantum computer exists. The
+[age documentation](https://age-encryption.org/pq-warning) has the details.
+
+You need SOPS 3.12 or newer on every machine that reads the profiles. SOPS
+carries its own age library, so upgrading age alone is not enough. A
+post-quantum recipient starts with `age1pq1` and is about 2000 characters
+long.
+
+The [quickstart](#-quickstart) creates such a key when age is recent enough.
+
+#### Migrate existing profiles
+
+Changing `.sops.yaml` only affects new profiles. `envchain --set` keeps the
+recipients an existing profile already has, so each one must be migrated. The
+commands below are for Linux; on Windows, the key file is
+`%APPDATA%\sops\age\keys.txt` and the two `sops` commands are the same.
+
+1. Add a new key next to the old one, which is still needed to decrypt:
+
+   ```bash
+   age-keygen >> ~/.config/sops/age/keys.txt
+   ```
+
+2. Replace the old recipient in `.sops.yaml` with the new public key.
+3. Change the recipients of every profile, then renew its data key:
+
+   ```bash
+   cd "${ENVCHAIN_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/envchain}"
+   for profile in *.env; do
+     sops updatekeys --yes "$profile" && sops rotate --in-place "$profile"
+   done
+   ```
+
+4. Check that `envchain --list PROFILE` works for each profile, then remove
+   the old key from `keys.txt` once nothing else uses it.
+
+A profile is only as strong as its weakest recipient. Keeping an `age1...`
+X25519 key or a classic PGP key beside the new one keeps the profile
+readable by whoever breaks that key.
+
+Migration does not protect copies made before it, such as Git history,
+backups or synced folders. If those may have leaked, replace the secrets
+themselves.
 
 ---
 
@@ -415,9 +467,13 @@ gh release create v1.2.3 --generate-notes
 
 Integration tests require SOPS and GnuPG in `PATH`. They generate disposable
 recipients and never read personal profiles or use personal private keys.
+The post-quantum tests also need age 1.4 and SOPS 3.12 or newer, and are
+skipped otherwise.
 
 The included GitHub Actions workflow runs Python 3.10 and 3.13 on Ubuntu and
 Windows, including a native PowerShell invocation of the installed launcher.
+These jobs use SOPS 3.11.0, the oldest supported release; one more job per
+system uses a recent SOPS to run the post-quantum tests.
 Windows execution has not been validated in the originating Linux session;
 the workflow must run on a Windows runner to establish that result. See
 `VERIFICATION.md` for what each release actually checked.
