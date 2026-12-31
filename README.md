@@ -154,19 +154,20 @@ You need GnuPG on both sides, and SOPS and envchain on the server.
    ```bash
    KEY=you@example.org
    mkdir -m 700 -p ~/.gnupg ~/.config/envchain
-   FINGERPRINT=$(gpg --list-keys --with-colons "$KEY" | awk -F: '/^fpr/ {print $10; exit}')
+   FINGERPRINT=$(gpg --list-keys --with-colons "$KEY" | awk -F: '/^pub/ {ok = $2 !~ /[der]/} /^fpr/ && ok {print $10; exit}')
    printf 'creation_rules:\n  - pgp: %s\n' "$FINGERPRINT" > ~/.config/envchain/.sops.yaml
    echo no-autostart >> ~/.gnupg/gpg.conf
    cat ~/.config/envchain/.sops.yaml
    ```
 
    The last command must show your fingerprint after `pgp:`. If nothing
-   follows it, the key was not imported for this user: go back to step 2.
+   follows it, this user has no usable key for that address (revoked and
+   expired keys are ignored): go back to step 2.
    `no-autostart` keeps `gpg` from starting an empty agent of its own in
    place of yours.
 
-   If several of your keys share the address, use the fingerprint of the one
-   you want instead of the address, in steps 2 and 3.
+   If `gpg --import` listed several keys in step 2, they share the address.
+   Set `KEY` to the fingerprint of the one you want instead of the address.
 
 4. Still on the server, let a new connection replace the socket left by the
    previous one. Add this line to `/etc/ssh/sshd_config`, then reload the SSH
