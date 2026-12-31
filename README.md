@@ -503,30 +503,24 @@ a five second cleanup interval before termination if it remains running.
 
 ```mermaid
 flowchart TB
-    CLI[envchain CLI] --> V[Validate profile and variable names]
+    CLI["envchain CLI"] --> V["Validate<br/>names"]
     V --> RUN{Mode}
+    RUN -->|run| D
+    RUN -->|set, unset| L
 
-    subgraph Run [Run a command]
-        D[sops decrypt each profile] --> M[Merge left to right]
+    subgraph Run ["Run a command"]
+        D["sops decrypt<br/>each profile"] --> M["Merge left<br/>to right"]
         M --> P{Platform}
-        P -->|POSIX| X[execvpe, replaces the process]
-        P -->|Windows| W[Popen, wait, forward exit status]
+        P -->|POSIX| X["execvpe<br/>replaces<br/>the process"]
+        P -->|Windows| W["Popen, wait,<br/>forward<br/>exit status"]
     end
 
-    subgraph Set [Update a profile]
-        L[Lock profile] --> R[Decrypt current values]
-        R --> I[Read new values, or drop the unset ones]
-        I --> S[Stage ciphertext next to the profile]
-        S --> C[Decrypt staging file and compare]
-        C --> A[fsync, then atomic replace]
+    subgraph Set ["Update a profile"]
+        L["Lock profile"] --> R["sops decrypt<br/>current values"]
+        R --> S["Stage new<br/>ciphertext<br/>with sops"]
+        S --> C["Decrypt it<br/>and compare"]
+        C --> A["fsync, then<br/>atomic replace"]
     end
-
-    RUN -->|PROFILE COMMAND| D
-    RUN -->|"--set or --unset"| L
-    D -.-> SOPS[(SOPS)]
-    R -.-> SOPS
-    S -.-> SOPS
-    C -.-> SOPS
 ```
 
 ---
