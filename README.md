@@ -119,7 +119,9 @@ confirmation.
 You need GnuPG on both sides, and SOPS and envchain on the server.
 
 1. On your machine, create a key if you have none, then send its public half
-   to the server. Replace `FINGERPRINT` with the one `gpg` lists:
+   to the server. Replace `FINGERPRINT`, here and in step 2, with the long
+   hexadecimal string that `gpg --list-keys` prints. Connect as the user who
+   will run envchain, since each user has their own keyring:
 
    ```bash
    gpg --quick-generate-key "Your Name <you@example.org>"
@@ -131,7 +133,7 @@ You need GnuPG on both sides, and SOPS and envchain on the server.
    starting an empty agent of its own in place of yours:
 
    ```bash
-   mkdir -m 700 -p ~/.config/envchain
+   mkdir -m 700 -p ~/.gnupg ~/.config/envchain
    cat > ~/.config/envchain/.sops.yaml <<EOF
    creation_rules:
      - pgp: FINGERPRINT
