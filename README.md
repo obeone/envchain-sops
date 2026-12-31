@@ -77,7 +77,8 @@ envchain github gh repo list
 - `keys.txt` is what decrypts your profiles: back it up, and keep it private.
 - To use PGP, for example with a
   [forwarded `gpg-agent`](#-unlock-secrets-only-while-you-are-connected),
-  skip the age key and write `- pgp: YOUR_KEY_FINGERPRINT` as the rule.
+  skip the age key and write `- pgp: ` followed by the fingerprint of your
+  key as the rule. `gpg --list-secret-keys` prints it, under `sec`.
 - With SOPS 3.11 and age 1.4 or newer, create the key with
   `age-keygen -pq=false`: the default post-quantum keys need SOPS 3.12.
 - If you set `XDG_CONFIG_HOME`, use it in place of `~/.config` above.
@@ -118,30 +119,56 @@ confirmation.
 
 You need GnuPG on both sides, and SOPS and envchain on the server.
 
-1. On your machine, create a key if you have none, then send its public half
-   to the server. Replace `FINGERPRINT`, here and in step 2, with the long
-   hexadecimal string that `gpg --list-keys` prints. Connect as the user who
-   will run envchain, since each user has their own keyring:
+1. On your machine, look for a GPG key you already have:
+
+   ```bash
+   gpg --list-secret-keys
+   ```
+
+   ```text
+   sec   ed25519 2026-12-31 [SC]
+         0123456789ABCDEF0123456789ABCDEF01234567   <- the fingerprint
+   uid           [ultimate] Your Name <you@example.org>   <- the address
+   ssb   cv25519 2026-12-31 [E]
+   ```
+
+   If a key is listed, use it: note its address. If nothing is listed, create
+   one with your own name and address:
 
    ```bash
    gpg --quick-generate-key "Your Name <you@example.org>"
-   gpg --list-keys you@example.org
-   gpg --export --armor FINGERPRINT | ssh myserver gpg --import
    ```
 
-2. On the server, encrypt new profiles for that key, and keep `gpg` from
-   starting an empty agent of its own in place of yours:
+2. Still on your machine, send the public half to the server. Replace
+   `you@example.org` with the address of your key, and `myserver` with your
+   server. Connect as the user who will run envchain, since each user has
+   their own keyring:
 
    ```bash
-   mkdir -m 700 -p ~/.gnupg ~/.config/envchain
-   cat > ~/.config/envchain/.sops.yaml <<EOF
-   creation_rules:
-     - pgp: FINGERPRINT
-   EOF
-   echo no-autostart >> ~/.gnupg/gpg.conf
+   gpg --export --armor you@example.org | ssh myserver gpg --import
    ```
 
-3. Still on the server, let a new connection replace the socket left by the
+3. On the server, encrypt new profiles for that key. Only the first line is
+   to be changed, with the same address:
+
+   ```bash
+   KEY=you@example.org
+   mkdir -m 700 -p ~/.gnupg ~/.config/envchain
+   FINGERPRINT=$(gpg --list-keys --with-colons "$KEY" | awk -F: '/^fpr/ {print $10; exit}')
+   printf 'creation_rules:\n  - pgp: %s\n' "$FINGERPRINT" > ~/.config/envchain/.sops.yaml
+   echo no-autostart >> ~/.gnupg/gpg.conf
+   cat ~/.config/envchain/.sops.yaml
+   ```
+
+   The last command must show your fingerprint after `pgp:`. If nothing
+   follows it, the key was not imported for this user: go back to step 2.
+   `no-autostart` keeps `gpg` from starting an empty agent of its own in
+   place of yours.
+
+   If several of your keys share the address, use the fingerprint of the one
+   you want instead of the address, in steps 2 and 3.
+
+4. Still on the server, let a new connection replace the socket left by the
    previous one. Add this line to `/etc/ssh/sshd_config`, then reload the SSH
    service:
 
@@ -149,7 +176,7 @@ You need GnuPG on both sides, and SOPS and envchain on the server.
    StreamLocalBindUnlink yes
    ```
 
-4. Find both socket paths:
+5. Find both socket paths:
 
    ```bash
    gpgconf --list-dir agent-extra-socket   # on your machine
@@ -163,7 +190,7 @@ You need GnuPG on both sides, and SOPS and envchain on the server.
        RemoteForward <server agent-socket> <local agent-extra-socket>
    ```
 
-5. Start your agent and connect. Both `--set` and running a command need the
+6. Start your agent and connect. Both `--set` and running a command need the
    forwarded agent, because `--set` checks what it wrote:
 
    ```bash
