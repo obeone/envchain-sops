@@ -77,8 +77,8 @@ envchain github gh repo list
 - `keys.txt` is what decrypts your profiles: back it up, and keep it private.
 - To use PGP, for example with a
   [forwarded `gpg-agent`](#-unlock-secrets-only-while-you-are-connected),
-  skip the age key and write `- pgp: ` followed by the fingerprint of your
-  key as the rule. `gpg --list-secret-keys` prints it, under `sec`.
+  skip the age key and write `- pgp:`, a space and the fingerprint of
+  your key as the rule. `gpg --list-secret-keys` prints it, under `sec`.
 - With SOPS 3.11 and age 1.4 or newer, create the key with
   `age-keygen -pq=false`: the default post-quantum keys need SOPS 3.12.
 - If you set `XDG_CONFIG_HOME`, use it in place of `~/.config` above.
