@@ -12,6 +12,11 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
         python: ['3.10', '3.13']
+        # The oldest supported release, which has no post-quantum age support.
+        sops: ['3.11.0']
+        include:
+          - {os: ubuntu-latest, python: '3.13', sops: '3.13.3'}
+          - {os: windows-latest, python: '3.13', sops: '3.13.3'}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -30,6 +35,8 @@ jobs:
           }
       - name: Install SOPS from an upstream release
         shell: python {0}
+        env:
+          SOPS_VERSION: ${{ matrix.sops }}
         run: |
           import hashlib
           import json
@@ -37,7 +44,7 @@ jobs:
           from pathlib import Path
           import urllib.request
 
-          base = 'https://api.github.com/repos/getsops/sops/releases/tags/v3.11.0'
+          base = 'https://api.github.com/repos/getsops/sops/releases/tags/v' + os.environ['SOPS_VERSION']
           with urllib.request.urlopen(base) as response:
               release = json.load(response)
           suffix = '.amd64.exe' if os.name == 'nt' else '.linux.amd64'
@@ -57,6 +64,14 @@ jobs:
           destination.chmod(0o755)
           with open(os.environ['GITHUB_PATH'], 'a', encoding='utf-8') as path:
               path.write(str(directory) + '\n')
+      - name: Install age-keygen for the post-quantum tests
+        if: matrix.sops != '3.11.0'
+        shell: bash
+        # Go checks the module against its public checksum database.
+        run: |
+          go install filippo.io/age/cmd/age-keygen@v1.4.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          "$(go env GOPATH)/bin/age-keygen" --version
       - name: Install zsh and bash-completion for the completion tests
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y zsh bash-completion
